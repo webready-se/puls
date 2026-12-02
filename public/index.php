@@ -930,8 +930,8 @@ function create_daily_table(PDO $db): void
  * stay Puls's own. A source, not a cache: nothing could sum it again, so the migrations and path
  * clean-ups that empty the summary leave it alone, a new import of a site replaces it, and only
  * import:remove and sites:remove delete it. Only days before the site's first pageview are
- * imported, so no day is counted twice. imports holds per site where it came from and the chart
- * note that marks it. The CLI creates the same tables on a database not migrated yet (importDb)
+ * imported, so no day is counted twice. imports holds per site where it came from, which kinds it
+ * carried (an export may hold fewer) and the chart note that marks it. The CLI creates the same tables on a database not migrated yet (importDb)
  */
 function create_import_tables(PDO $db): void
 {
@@ -949,6 +949,7 @@ function create_import_tables(PDO $db): void
         source TEXT NOT NULL,
         first_day TEXT NOT NULL,
         last_day TEXT NOT NULL,
+        kinds TEXT NOT NULL DEFAULT \'\',
         note_id INTEGER,
         imported_at TEXT NOT NULL
     )');
@@ -1157,10 +1158,13 @@ function summary_figures(PDO $db, array $sites, string $since, string $end, stri
         $stmt = $db->prepare("SELECT kind, key, SUM(views) as views, SUM(visitors) as visitors, SUM(entries) as entries, SUM(bounces) as bounces, SUM(exits) as exits FROM daily WHERE site IN ({$in}) AND date >= ? AND date < ? AND date <= ? GROUP BY kind, key");
         $stmt->execute(array_merge($sites, [$from, $to, $last]));
         $out = [];
+        // 'viewed' keeps the visitors of rows that carry views, which pages per visitor is a ratio of:
+        // an export of another tool can give a channel's visitors without its views
         $add = function (array $r, bool $measured = true) use (&$out) {
             $k = &$out[$r['kind']][$r['key']];
             foreach (['views', 'visitors', 'entries', 'bounces', 'exits'] as $f) $k[$f] = ($k[$f] ?? 0) + (int) ($r[$f] ?? 0);
             $k['measured'] = ($k['measured'] ?? 0) + ($measured ? (int) $r['visitors'] : 0);
+            $k['viewed'] = ($k['viewed'] ?? 0) + ($measured || $r['views'] > 0 ? (int) $r['visitors'] : 0);
         };
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) $add($r);
         foreach ($open as $d => $rows) {
@@ -1260,7 +1264,8 @@ function summary_figures(PDO $db, array $sites, string $since, string $end, stri
         }, array_keys(array_slice($utm, 0, $limits['utm'], true)), array_slice($utm, 0, $limits['utm'], true)),
         'utmTotal' => count($utm),
         'countries' => array_map(fn ($k, $r) => ['code' => (string) $k, 'visitors' => $r['visitors']], array_keys($countries), $countries),
-        'channels' => array_map(fn ($k, $r) => ['channel' => (string) $k, 'visitors' => $r['visitors'], 'views' => $r['views'], 'pages_per_visitor' => round($r['views'] / $r['visitors'], 1)], array_keys($channels), $channels),
+        // Null when none of the channel's visitors came with views (history imported without them)
+        'channels' => array_map(fn ($k, $r) => ['channel' => (string) $k, 'visitors' => $r['visitors'], 'views' => $r['views'], 'pages_per_visitor' => $r['viewed'] > 0 ? round($r['views'] / $r['viewed'], 1) : null], array_keys($channels), $channels),
         'bestDay' => $day['views'] > 0 ? ['day' => $weekdayNames[array_key_first($weekdays)], 'views' => $weekdays[array_key_first($weekdays)]] : false,
         'peakHour' => $hours ? ['hour' => (int) array_key_first($hours), 'views' => $hours[array_key_first($hours)]] : false,
         'open' => $open,
@@ -1298,8 +1303,8 @@ function summary_sites(PDO $db, array $sites, string $since, string $end, string
 
 /**
  * The days of [$since, $end) that hold imported history (create_import_tables) for the sites, all
- * of them for null, and where it came from: ['sources' => [...], 'from' => day, 'to' => day], or
- * null when the period has none. The API says so, since bounce rate and time count only Puls's days
+ * of them for null, where it came from and the kinds of rows it holds: ['sources' => [...], 'from' =>
+ * day, 'to' => day, 'kinds' => [...]], or null when the period has none. The API says so, since bounce rate and time count only Puls's days
  */
 function imported_span(PDO $db, ?array $sites, string $since, string $end): ?array
 {
@@ -1307,11 +1312,23 @@ function imported_span(PDO $db, ?array $sites, string $since, string $end): ?arr
     $lastDay = date('Y-m-d', strtotime($end . ' -1 day'));
     // Only the imports with a day in the period
     $where = 'last_day >= ? AND first_day <= ?' . ($sites === null ? '' : ' AND site IN (' . implode(',', array_fill(0, count($sites), '?')) . ')');
-    $stmt = $db->prepare("SELECT source, MIN(first_day) as first, MAX(last_day) as last FROM imports WHERE {$where} GROUP BY source ORDER BY source");
+    $stmt = $db->prepare("SELECT source, kinds, first_day, last_day FROM imports WHERE {$where} ORDER BY source");
     $stmt->execute(array_merge([$since, $lastDay], $sites ?? []));
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
     if (!$rows) return null;
-    return ['sources' => array_column($rows, 'source'), 'from' => max(min(array_column($rows, 'first')), $since), 'to' => min(max(array_column($rows, 'last')), $lastDay)];
+    // The kinds every import of the period carried: a card of another kind counts Puls's days only
+    $kinds = null;
+    foreach ($rows as $r) {
+        $these = array_values(array_filter(explode(',', $r['kinds'])));
+        $kinds = $kinds === null ? $these : array_values(array_intersect($kinds, $these));
+    }
+    sort($kinds);
+    return [
+        'sources' => array_values(array_unique(array_column($rows, 'source'))),
+        'from' => max(min(array_column($rows, 'first_day')), $since),
+        'to' => min(max(array_column($rows, 'last_day')), $lastDay),
+        'kinds' => $kinds,
+    ];
 }
 
 // Visitors who viewed a path, per day of a period, from the summary (a page goal's days)
@@ -2663,7 +2680,7 @@ function report_markdown(array $d): string
     }
 
     if ($d['channels'] || $d['referrers']) {
-        $md .= md_list('Sources', $d['channels'], fn ($c) => md_text($c['channel']) . ': ' . md_number($c['visitors']) . ' visitors, ' . $c['pages_per_visitor'] . ' pages each');
+        $md .= md_list('Sources', $d['channels'], fn ($c) => md_text($c['channel']) . ': ' . md_number($c['visitors']) . ' visitors' . ($c['pages_per_visitor'] !== null ? ', ' . $c['pages_per_visitor'] . ' pages each' : ''));
         $md .= md_list('Referring sites', $d['referrers'], fn ($r) => md_code($r['source']) . ': ' . md_number($r['visitors']) . ' visitors', $d['referrersTotal']);
     }
     $md .= md_list('Campaigns', $d['utm'], function ($u) {

@@ -2126,6 +2126,7 @@ function importDb(string $dbPath): PDO
         source TEXT NOT NULL,
         first_day TEXT NOT NULL,
         last_day TEXT NOT NULL,
+        kinds TEXT NOT NULL DEFAULT \'\',
         note_id INTEGER,
         imported_at TEXT NOT NULL
     )');
@@ -2285,11 +2286,14 @@ function importHistory(array $config, array $argv): void
 
     $dates = [];
     $dayRows = [];
+    $kinds = [];
     foreach (array_keys($rows) as $k) {
         [$date, $kind] = explode("\t", $k, 3);
         $dates[$date] = true;
+        $kinds[$kind] = true;
         if ($kind === 'day') $dayRows[$date] = true;
     }
+    ksort($kinds);
     $laterNote = $later ? ' ' . count($later) . (count($later) === 1 ? ' day' : ' days') . " on or after {$firstOwn}, the first day Puls counted " . terminalSafe($site) . ', left out.' : '';
     if (!$rows) {
         fwrite(STDERR, "Nothing to import." . $laterNote . "\n");
@@ -2334,9 +2338,9 @@ function importHistory(array $config, array $argv): void
                 $noteId = (int) $db->lastInsertId();
             }
         }
-        $db->prepare('INSERT INTO imports (site, source, first_day, last_day, note_id, imported_at) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (site) DO UPDATE SET source = excluded.source, first_day = excluded.first_day, last_day = excluded.last_day, note_id = excluded.note_id, imported_at = excluded.imported_at')
-            ->execute([$site, $source, $first, $last, $noteId, date('Y-m-d H:i:s')]);
+        $db->prepare('INSERT INTO imports (site, source, first_day, last_day, kinds, note_id, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (site) DO UPDATE SET source = excluded.source, first_day = excluded.first_day, last_day = excluded.last_day, kinds = excluded.kinds, note_id = excluded.note_id, imported_at = excluded.imported_at')
+            ->execute([$site, $source, $first, $last, implode(',', array_keys($kinds)), $noteId, date('Y-m-d H:i:s')]);
         $db->exec('COMMIT');
     } catch (PDOException $e) {
         if ($db->inTransaction()) $db->exec('ROLLBACK');

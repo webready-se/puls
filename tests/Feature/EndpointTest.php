@@ -3131,10 +3131,10 @@ test('api says which days are imported history, counts them in the totals, and t
     $last = date('Y-m-d', strtotime('-10 days'));
     $db->prepare('INSERT INTO pageviews (created_at, site, path, visitor_hash) VALUES (?, ?, ?, ?)')->execute([date('Y-m-d 12:00:00', strtotime('-2 days')), $site, '/', 'v']);
     $db->prepare('INSERT INTO imported (site, date, kind, key, views, visitors) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, $last, 'day', '', 40, 30]);
-    $db->prepare('INSERT INTO imports (site, source, first_day, last_day, imported_at) VALUES (?, ?, ?, ?, ?)')->execute([$site, 'Google Analytics', $first, $last, date('Y-m-d H:i:s')]);
+    $db->prepare('INSERT INTO imports (site, source, first_day, last_day, kinds, imported_at) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, 'Google Analytics', $first, $last, 'day,path', date('Y-m-d H:i:s')]);
 
     $data = json_decode(http('GET', "/?api&days=30&share={$token}")['body'], true);
-    expect($data['imported'])->toBe(['sources' => ['Google Analytics'], 'from' => $first, 'to' => $last, 'shown' => true])
+    expect($data['imported'])->toBe(['sources' => ['Google Analytics'], 'from' => $first, 'to' => $last, 'kinds' => ['day', 'path'], 'shown' => true])
         ->and($data['totals'])->toBe(['views' => 41, 'visitors' => 31])
         ->and($data['bounceRate'])->toEqual(100);
 

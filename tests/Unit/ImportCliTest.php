@@ -70,7 +70,9 @@ it('imports the days before the first pageview, as Puls stores keys, and marks t
             ['site' => 'shop.example', 'date' => '2026-03-09', 'kind' => 'referrer', 'key' => 'www.partner.example', 'views' => 2, 'visitors' => 2],
             ['site' => 'shop.example', 'date' => '2026-03-09', 'kind' => 'utm', 'key' => '["newsletter","email","spring",null,null]', 'views' => 0, 'visitors' => 1],
         ])
-        ->and(importNotes($this->dbPath))->toBe([['site' => 'shop.example', 'date' => '2026-03-08', 'end_date' => '2026-03-09', 'label' => 'Imported from Google Analytics']]);
+        ->and(importNotes($this->dbPath))->toBe([['site' => 'shop.example', 'date' => '2026-03-08', 'end_date' => '2026-03-09', 'label' => 'Imported from Google Analytics']])
+        // Which kinds it carried, so the dashboard can say which cards count Puls's own days only
+        ->and((new PDO('sqlite:' . $this->dbPath))->query('SELECT kinds FROM imports')->fetchColumn())->toBe('country,day,hour,path,referrer,utm');
 });
 
 it('stops at the first line it cannot take, with its number, and writes nothing', function (string $line, string $message) {

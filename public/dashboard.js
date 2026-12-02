@@ -762,6 +762,7 @@
 
     // The numbers and the chart first, then the summary row, goals, pages and sources; saved
     // cards after them. The summary sits above the Goals heading so it does not read as goals.
+    setOwnOnly(d);
     html += island('stats', renderStats(d, totalViews, totalVisitors, pagesPerVisitor, viewsTrend, visitorsTrend, ppvTrend, bounceTrend, sessionTrend)) +
       island('chart', renderChart(d)) +
       island('hours', renderHours()) +
@@ -1249,6 +1250,7 @@
         '<div class="summary-card-label">Peak hour</div>' +
         '<div class="summary-card-value">' + clock(summary.peakHourStart) + '–' + clock((summary.peakHourStart + 1) % 24) + '</div>' +
         '<div class="summary-card-sub">' + num(summary.peakHourViews) + ' views</div>' +
+        (ownOnly.hour ? '<div class="summary-card-sub">' + esc(ownOnly.hour) + '</div>' : '') +
       '</div>';
     }
     if (summary.topPage) {
@@ -1378,6 +1380,20 @@
       statCard('Live now', num(d.live), icons.zap, null) +
     '</div>';
   }
+
+  // The cards that count Puls's own days only, when the period holds imported history: those of a kind
+  // the import did not carry (an export of another tool can hold fewer), and entry and exit pages,
+  // which no import carries. kind -> the line the card shows
+  var ownOnly = {};
+  function setOwnOnly(d) {
+    ownOnly = {};
+    if (!d.imported || !d.imported.shown) return;
+    var note = d.bounceRate === null ? 'Not in imported days' : 'Counted since ' + formatDateLabel(dayAfter(d.imported.to));
+    ['hour', 'path', 'entry', 'exit', 'referrer', 'utm', 'channel', 'browser', 'device', 'country', 'language'].forEach(function(kind) {
+      if ((d.imported.kinds || []).indexOf(kind) < 0) ownOnly[kind] = note;
+    });
+  }
+  function ownOnlyNote(kind) { return ownOnly[kind] ? '<p class="panel-note">' + esc(ownOnly[kind]) + '</p>' : ''; }
 
   // The day after a YYYY-MM-DD day, as one
   function dayAfter(dateStr) {
@@ -1908,9 +1924,9 @@
 
   function renderTabbedPages(pages, entryPages, exitPages, pagesTotal) {
     var tabs = [
-      { id: 'popular', label: 'Popular', rows: pages, valKey: 'views', color: 'var(--accent-tile)', expand: 'pages', total: pagesTotal },
-      { id: 'entry', label: 'Entry', rows: entryPages, valKey: 'entries', color: '#059669', expand: 'entryPages', total: 0 },
-      { id: 'exit', label: 'Exit', rows: exitPages, valKey: 'exits', color: '#d97706', expand: 'exitPages', total: 0 }
+      { id: 'popular', kind: 'path', label: 'Popular', rows: pages, valKey: 'views', color: 'var(--accent-tile)', expand: 'pages', total: pagesTotal },
+      { id: 'entry', kind: 'entry', label: 'Entry', rows: entryPages, valKey: 'entries', color: '#059669', expand: 'entryPages', total: 0 },
+      { id: 'exit', kind: 'exit', label: 'Exit', rows: exitPages, valKey: 'exits', color: '#d97706', expand: 'exitPages', total: 0 }
     ];
 
     var html = '<div class="card">' +
@@ -1922,6 +1938,7 @@
 
     tabs.forEach(function(t, i) {
       html += '<div class="tab-panel" data-panel="' + t.id + '"' + (i !== 0 ? ' hidden' : '') + '>' +
+        ownOnlyNote(t.kind) +
         renderTableContent(t.rows, 'path', t.valKey, t.color, true) +
         showAllBtn(t.total, t.expand, t.label + ' pages') +
       '</div>';
@@ -1990,7 +2007,7 @@
 
   function renderChannels(channels) {
     return '<div class="card"><span class="card-title">Channels</span><div class="mt-14">' +
-      renderChannelsContent(channels) + '</div></div>';
+      ownOnlyNote('channel') + renderChannelsContent(channels) + '</div></div>';
   }
 
   function renderTabbedTraffic(referrers, utm, referrersTotal, utmTotal, events, eventsTotal, outbound, outboundTotal) {
@@ -2002,10 +2019,12 @@
         '<div class="card-tab" data-tab="outbound" data-action="page-tab">Outbound</div>' +
       '</div>' +
       '<div class="tab-panel" data-panel="sources">' +
+        ownOnlyNote('referrer') +
         renderTableContent(referrers, 'source', 'visitors', '#19acca') +
         showAllBtn(referrersTotal, 'referrers', 'Traffic sources') +
       '</div>' +
       '<div class="tab-panel" data-panel="utm" hidden>' +
+        ownOnlyNote('utm') +
         renderUtmContent(utm) +
         showAllBtn(utmTotal, 'utm', 'UTM campaigns') +
       '</div>' +
@@ -2105,10 +2124,10 @@
         '<div class="card-tab" data-tab="countries" data-action="page-tab">Countries</div>' +
         '<div class="card-tab" data-tab="languages" data-action="page-tab">Languages</div>' +
       '</div>' +
-      '<div class="tab-panel" data-panel="browsers">' + renderPctBars(browsers, 'var(--accent-tile)') + '</div>' +
-      '<div class="tab-panel" data-panel="devices" hidden>' + renderPctBars(devices, '#19acca') + '</div>' +
-      '<div class="tab-panel" data-panel="countries" hidden>' + renderCountries(countries) + '</div>' +
-      '<div class="tab-panel" data-panel="languages" hidden>' + renderPctBars(languages, '#059669') + '</div>' +
+      '<div class="tab-panel" data-panel="browsers">' + ownOnlyNote('browser') + renderPctBars(browsers, 'var(--accent-tile)') + '</div>' +
+      '<div class="tab-panel" data-panel="devices" hidden>' + ownOnlyNote('device') + renderPctBars(devices, '#19acca') + '</div>' +
+      '<div class="tab-panel" data-panel="countries" hidden>' + ownOnlyNote('country') + renderCountries(countries) + '</div>' +
+      '<div class="tab-panel" data-panel="languages" hidden>' + ownOnlyNote('language') + renderPctBars(languages, '#059669') + '</div>' +
     '</div>';
     return html;
   }
@@ -2134,7 +2153,7 @@
       var slug = channelSlugs[c.channel] || '';
       html += '<div class="trow trow-clickable' + pickClass(currentChannel, slug) + '" role="button" tabindex="0" aria-pressed="' + (currentChannel === slug) + '" data-tint="' + color + '" data-action="filter-channel" data-channel="' + slug + '">' +
         '<span class="trow-label">' + esc(c.channel) +
-          ' <span class="faint fs-11">' + c.pages_per_visitor + ' p/v</span>' +
+          (c.pages_per_visitor !== null ? ' <span class="faint fs-11">' + c.pages_per_visitor + ' p/v</span>' : '') +
         '</span>' +
         '<div class="trow-bar"><div class="trow-fill" data-w="' + pct + '" data-bg="' + color + '"></div></div>' +
         '<span class="trow-val">' + num(c.visitors) + '</span>' +
