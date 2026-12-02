@@ -1363,17 +1363,30 @@
   }
 
   function renderStats(d, views, visitors, pagesPerVisitor, viewsTrend, visitorsTrend, ppvTrend, bounceTrend, sessionTrend) {
+    // Imported days carry views and visitors, not bounce rate or time: those two say which days
+    // they count, or that the period has none of Puls's own
+    var own = null;
+    if (d.imported && d.imported.shown) {
+      own = d.bounceRate === null ? 'Not in imported days' : 'Counted since ' + formatDateLabel(dayAfter(d.imported.to));
+    }
     return '<div class="stats">' +
       statCard('Pageviews', num(views), icons.eye, viewsTrend) +
       statCard('Unique visitors', num(visitors), icons.users, visitorsTrend) +
-      statCard('Bounce rate', d.path ? '–' : d.bounceRate + '%', icons.bounce, bounceTrend, true) +
+      statCard('Bounce rate', d.path || d.bounceRate === null ? '–' : d.bounceRate + '%', icons.bounce, bounceTrend, true, d.path ? null : own) +
       statCard('Pages / visitor', pagesPerVisitor, icons.layers, ppvTrend) +
-      statCard('Time / visitor', formatDuration(d.medianEngagedSeconds), icons.clock, sessionTrend) +
+      statCard('Time / visitor', formatDuration(d.medianEngagedSeconds), icons.clock, sessionTrend, false, own) +
       statCard('Live now', num(d.live), icons.zap, null) +
     '</div>';
   }
 
-  function statCard(label, value, icon, trend, inverted) {
+  // The day after a YYYY-MM-DD day, as one
+  function dayAfter(dateStr) {
+    var dt = new Date(dateStr + 'T00:00:00');
+    dt.setDate(dt.getDate() + 1);
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+  }
+
+  function statCard(label, value, icon, trend, inverted, note) {
     var trendHtml = '';
     if (trend !== null && trend !== undefined) {
       var good = inverted ? trend < 0 : trend > 0;
@@ -1388,6 +1401,7 @@
       '<div class="stat-top"><div>' +
       '<div class="stat-value">' + value + '</div>' +
       trendHtml +
+      (note ? '<div class="stat-note">' + esc(note) + '</div>' : '') +
       '</div><div class="stat-icon">' + icon + '</div></div></div>';
   }
 
@@ -1415,6 +1429,8 @@
           '<div class="card-tab' + (chartMode === 'visitors' ? ' active' : '') + '" data-chart="visitors" data-action="chart-mode">Visitors</div>' +
         '</div>' +
         '<span class="card-subtitle">' + esc(siteName) + ' – ' + periodLabel() +
+          // A filter reads the stored visits, and imported days have none
+          (d.imported && !d.imported.shown ? ' · imported days not shown with a filter' : '') +
           (hasCompare ? '<button class="chart-compare-toggle' + (compareMode ? ' active' : '') + '" data-action="toggle-compare">Compare</button>' : '') +
           // Only when the period has a post, so a site without posts sees nothing new. Its dot says what the chart's dots are
           (d.posts && d.posts.length ? '<button class="chart-compare-toggle posts-toggle' + (postsMode ? ' active' : '') + '" aria-pressed="' + postsMode + '" data-action="toggle-posts"><span class="post-dot" aria-hidden="true"></span>Posts</button>' : '') +

@@ -299,6 +299,8 @@ body {
 .stat-trend.up { color: var(--up); }
 .stat-trend.down { color: var(--down); }
 .stat-trend.flat { color: var(--text-3); }
+/* Which days a figure counts, when the period holds imported days it has none of */
+.stat-note { font-size: 12px; color: var(--text-3); margin-top: 2px; }
 
 /* Folding sections (bots, pages to fix, tools): the header says in one line what is inside */
 /* A hairline as thin as a card's border, as much space above it as below, so folded headers
