@@ -27,6 +27,8 @@
  *   php puls posts:add --json                      Add a post, as JSON on stdin, to show on its day
  *   php puls posts:list [<site>] [--days=30]       List the latest posts
  *   php puls posts:remove [<id>] [--yes]           Remove a post
+ *   php puls import <file.csv> --site=<site> --source=<tool> [--dry-run]  Import history from the tool used before
+ *   php puls import:remove [<site>] [--yes]        Take a site's imported history out
  *   php puls backup [<dir>] [--keep=7]             A checked, compressed copy of the database
  */
 
@@ -65,8 +67,15 @@ const COMMAND_OPTIONS = [
     'posts:add'     => ['--json'],
     'posts:list'    => ['--days=30'],
     'posts:remove'  => ['--yes'],
+    'import'        => ['--site=...', '--source=...', '--dry-run'],
+    'import:remove' => ['--yes'],
     'backup'        => ['--keep=7'],
 ];
+// The kinds an import carries (create_import_tables in public/index.php), and the channels Puls names.
+// Up here: a constant exists once its line has run, and the command runs below
+const IMPORT_KINDS = ['day', 'hour', 'path', 'referrer', 'utm', 'channel', 'country', 'browser', 'device', 'language'];
+const IMPORT_CHANNELS = ['Direct', 'Organic search', 'Referral', 'Social', 'AI', 'Campaign', 'Paid'];
+
 if (isset(COMMAND_OPTIONS[$command]) && $problem = optionProblem($command, array_slice($argv, 2), COMMAND_OPTIONS[$command])) {
     fwrite(STDERR, "{$problem}\n");
     exit(1);
@@ -96,6 +105,8 @@ match ($command) {
     'posts:add'     => postsAdd($config, $argv),
     'posts:list'    => postsList($config, $argv),
     'posts:remove'  => postsRemove($config, $argv[2] ?? null, $yes),
+    'import'        => importHistory($config, $argv),
+    'import:remove' => importRemove($config, $argv[2] ?? null, $yes),
     'backup'        => backup($config, $argv),
     'help', '--help', '-h' => printHelp(),
     default         => unknownCommand($command),
@@ -575,7 +586,7 @@ function sitesRename(array $config, array $argv): void
     // Rename in all tables
     $db->beginTransaction();
 
-    $tables = ['pageviews', 'bot_visits', 'broken_links', 'events', 'share_tokens', 'goals', 'app_versions', 'breakdowns', 'annotations', 'excluded_ips', 'site_groups', 'daily', 'bot_days', 'posts'];
+    $tables = ['pageviews', 'bot_visits', 'broken_links', 'events', 'share_tokens', 'goals', 'app_versions', 'breakdowns', 'annotations', 'excluded_ips', 'site_groups', 'daily', 'bot_days', 'posts', 'imported', 'imports'];
     // Skip tables a not-yet-migrated database does not have
     $existing = $db->query("SELECT name FROM sqlite_master WHERE type = 'table'")->fetchAll(PDO::FETCH_COLUMN);
     foreach (array_intersect($tables, $existing) as $table) {
@@ -1239,7 +1250,7 @@ function sitesRemove(array $config, ?string $siteName, bool $yes = false): void
     }
 
     $db->beginTransaction();
-    $tables = ['pageviews', 'bot_visits', 'broken_links', 'events', 'share_tokens', 'goals', 'app_versions', 'breakdowns', 'annotations', 'excluded_ips', 'site_groups', 'daily', 'bot_days', 'posts'];
+    $tables = ['pageviews', 'bot_visits', 'broken_links', 'events', 'share_tokens', 'goals', 'app_versions', 'breakdowns', 'annotations', 'excluded_ips', 'site_groups', 'daily', 'bot_days', 'posts', 'imported', 'imports'];
     // Skip tables a not-yet-migrated database does not have
     $existing = $db->query("SELECT name FROM sqlite_master WHERE type = 'table'")->fetchAll(PDO::FETCH_COLUMN);
     foreach (array_intersect($tables, $existing) as $table) {
@@ -2086,6 +2097,299 @@ function postsRemove(array $config, ?string $postId, bool $yes): void
 }
 
 // =====================================================================
+// import, import:remove
+// =====================================================================
+
+/** Open the database with the import tables in place, for a database the web app has not migrated yet. */
+function importDb(string $dbPath): PDO
+{
+    if (!file_exists($dbPath)) {
+        fwrite(STDERR, "No database found. Start tracking to create it.\n");
+        exit(1);
+    }
+    $db = new PDO('sqlite:' . $dbPath);
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    // A tracking request can hold the write lock for a moment
+    $db->exec('PRAGMA busy_timeout = 5000');
+    // Same schema as migration v35 (create_import_tables)
+    $db->exec('CREATE TABLE IF NOT EXISTS imported (
+        site TEXT NOT NULL,
+        date TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        views INTEGER NOT NULL DEFAULT 0,
+        visitors INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (site, date, kind, key)
+    ) WITHOUT ROWID');
+    $db->exec('CREATE TABLE IF NOT EXISTS imports (
+        site TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        first_day TEXT NOT NULL,
+        last_day TEXT NOT NULL,
+        note_id INTEGER,
+        imported_at TEXT NOT NULL
+    )');
+    return $db;
+}
+
+/**
+ * One imported row's key as Puls stores it, null for a row Puls keeps none of (no country, no
+ * source), or an InvalidArgumentException saying why not. A path as the tracker sends it: no query
+ * or fragment, no slash at the end, one slash at a time, so another tool's /about/ is Puls's /about
+ */
+function importKey(string $kind, string $key): ?string
+{
+    $key = trim($key);
+    switch ($kind) {
+        case 'day':
+            return '';
+        case 'hour':
+            if (!preg_match('/^\d{1,2}$/', $key) || (int) $key > 23) throw new InvalidArgumentException('an hour is 0 to 23, not ' . json_encode($key));
+            return (string) (int) $key;
+        case 'path':
+            $path = preg_replace('#/+#', '/', preg_replace('/[?#].*$/s', '', $key));
+            if (!str_starts_with($path, '/')) throw new InvalidArgumentException('a path starts with /, not ' . json_encode($key, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            return substr($path === '/' ? $path : rtrim($path, '/'), 0, 500);
+        case 'referrer':
+            return $key === '' ? null : mb_substr($key, 0, 255);
+        case 'utm':
+            $values = json_decode($key, true);
+            $valid = is_array($values) && array_is_list($values) && count($values) === 5 && is_string($values[0]) && trim($values[0]) !== ''
+                && !array_filter($values, fn ($v) => $v !== null && !is_string($v));
+            if (!$valid) throw new InvalidArgumentException('utm is a JSON list of source, medium, campaign, term and content, as ["newsletter","email","spring",null,null]');
+            return json_encode(array_map(fn ($v) => $v === null || trim($v) === '' ? null : mb_substr(trim($v), 0, 200), $values), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        case 'channel':
+            if (!in_array($key, IMPORT_CHANNELS, true)) throw new InvalidArgumentException('channel ' . json_encode($key) . ' is not one Puls has (' . implode(', ', IMPORT_CHANNELS) . ')');
+            return $key;
+        case 'country':
+            if ($key === '') return null;
+            if (!preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a country is a two-letter code, as SE, not ' . json_encode($key));
+            return strtoupper($key);
+        case 'language':
+            if ($key !== '' && !preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a language is a two-letter code, as sv, or empty, not ' . json_encode($key));
+            return strtolower($key);
+        default: // browser, device
+            return mb_substr($key, 0, 50);
+    }
+}
+
+/** A count in a CSV cell: digits only, an empty cell as 0 */
+function importCount(?string $cell, string $column): int
+{
+    $cell = trim($cell ?? '');
+    if ($cell === '') return 0;
+    if (!preg_match('/^\d{1,12}$/', $cell)) throw new InvalidArgumentException("{$column} is a whole number, not " . json_encode($cell));
+    return (int) $cell;
+}
+
+/**
+ * php puls import <file.csv> --site=<site> [--source=<tool>] [--dry-run]: a site's history from the
+ * tool it used before Puls, as a CSV with the columns date, kind, key, views and visitors: one row
+ * per day, kind and key, as Puls's daily summary holds them (tools/ga4-export.php writes one from
+ * Google Analytics 4). Only the days before the site's first pageview are taken, so no day is
+ * counted twice, and a new import of a site replaces the last. A chart note over the imported days
+ * says where they came from. The whole file is read and checked before anything is written.
+ */
+function importHistory(array $config, array $argv): void
+{
+    $file = $site = null;
+    $source = '';
+    $dryRun = false;
+    foreach (array_slice($argv, 2) as $arg) {
+        if (str_starts_with($arg, '--site=')) $site = normalizeSiteName(trim(substr($arg, 7)));
+        elseif (str_starts_with($arg, '--source=')) $source = trim(preg_replace('/[\s\x00-\x1f\x7f]+/u', ' ', substr($arg, 9)));
+        elseif ($arg === '--dry-run') $dryRun = true;
+        elseif (!str_starts_with($arg, '--')) $file = $arg;
+    }
+    if (!$file || !$site || $source === '') {
+        fwrite(STDERR, <<<'USAGE'
+        Usage: php puls import <file.csv> --site=<site> --source=<tool> [--dry-run]
+
+        Imports a site's history from the tool it used before Puls, for the days before its first
+        pageview. The CSV has a header row and the columns date, kind, key, views and visitors:
+          date      the day, as 2024-03-01
+          kind      day, hour, path, referrer, utm, channel, country, browser, device or language
+          key       empty for day; the hour (0-23), path, source name, country (SE), language (sv),
+                    browser or device; Puls's channel name; utm as a JSON list of five values
+          views     pageviews (day, hour, path, channel, browser, device, language)
+          visitors  visitors (day, path, referrer, utm, channel, country)
+        --source names the tool on the chart ("Google Analytics"). A new import replaces the last.
+        php tools/ga4-export.php writes the file from Google Analytics 4.
+
+        USAGE);
+        exit(1);
+    }
+    $source = mb_substr($source, 0, 60);
+    $fh = @fopen($file, 'r');
+    if (!$fh) {
+        fwrite(STDERR, "Cannot read {$file}.\n");
+        exit(1);
+    }
+
+    $db = importDb($config['db_path']);
+    // The site's own days are Puls's: only the days before its first pageview are imported
+    $stmt = $db->prepare('SELECT substr(MIN(created_at), 1, 10) FROM pageviews WHERE site = ?');
+    $stmt->execute([$site]);
+    $firstOwn = $stmt->fetchColumn() ?: null;
+    // A source another tool writes without www. joins the name Puls already has for it, and back
+    $knownSources = [];
+    if (in_array('referrer', array_column($db->query('PRAGMA table_info(pageviews)')->fetchAll(PDO::FETCH_ASSOC), 'name'), true)) {
+        $stmt = $db->prepare('SELECT DISTINCT referrer FROM pageviews WHERE site = ? AND referrer IS NOT NULL');
+        $stmt->execute([$site]);
+        $knownSources = array_flip($stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    $header = fgetcsv($fh, null, ',', '"', '');
+    $columns = array_flip(array_map(fn ($c) => strtolower(trim(preg_replace('/^\xEF\xBB\xBF/', '', (string) $c))), $header ?: []));
+    $missing = array_diff(['date', 'kind', 'key', 'views', 'visitors'], array_keys($columns));
+    if ($missing) {
+        fwrite(STDERR, 'The first line names the columns, and ' . implode(', ', $missing) . (count($missing) > 1 ? ' are' : ' is') . " missing. Nothing was imported.\n");
+        exit(1);
+    }
+
+    $rows = [];
+    $later = [];
+    $line = 1;
+    $today = date('Y-m-d');
+    while (($cells = fgetcsv($fh, null, ',', '"', '')) !== false) {
+        $line++;
+        if ($cells === [null]) continue;
+        try {
+            $date = trim($cells[$columns['date']] ?? '');
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || date('Y-m-d', strtotime($date)) !== $date) throw new InvalidArgumentException('the date is written as 2024-03-01, not ' . json_encode($date));
+            if ($date > $today) throw new InvalidArgumentException("{$date} has not happened yet");
+            $kind = trim($cells[$columns['kind']] ?? '');
+            if (!in_array($kind, IMPORT_KINDS, true)) throw new InvalidArgumentException('kind ' . json_encode($kind) . ' is not one Puls imports (' . implode(', ', IMPORT_KINDS) . ')');
+            $key = importKey($kind, (string) ($cells[$columns['key']] ?? ''));
+            $views = importCount($cells[$columns['views']] ?? null, 'views');
+            $visitors = importCount($cells[$columns['visitors']] ?? null, 'visitors');
+        } catch (InvalidArgumentException $e) {
+            fwrite(STDERR, "Line {$line}: {$e->getMessage()}. Nothing was imported.\n");
+            exit(1);
+        }
+        if ($key === null || ($views === 0 && $visitors === 0)) continue;
+        if ($firstOwn !== null && $date >= $firstOwn) {
+            $later[$date] = true;
+            continue;
+        }
+        if ($kind === 'referrer' && !isset($knownSources[$key])) {
+            if (str_starts_with($key, 'www.') && isset($knownSources[substr($key, 4)])) $key = substr($key, 4);
+            elseif (isset($knownSources['www.' . $key])) $key = 'www.' . $key;
+        }
+        // Keys that one form takes in (/about/ and /about) are one row
+        $r = &$rows["{$date}\t{$kind}\t{$key}"];
+        $r = [($r[0] ?? 0) + $views, ($r[1] ?? 0) + $visitors];
+        unset($r);
+    }
+    fclose($fh);
+
+    $dates = [];
+    $dayRows = [];
+    foreach (array_keys($rows) as $k) {
+        [$date, $kind] = explode("\t", $k, 3);
+        $dates[$date] = true;
+        if ($kind === 'day') $dayRows[$date] = true;
+    }
+    $laterNote = $later ? ' ' . count($later) . (count($later) === 1 ? ' day' : ' days') . " on or after {$firstOwn}, the first day Puls counted " . terminalSafe($site) . ', left out.' : '';
+    if (!$rows) {
+        fwrite(STDERR, "Nothing to import." . $laterNote . "\n");
+        exit(1);
+    }
+    ksort($dates);
+    $first = array_key_first($dates);
+    $last = array_key_last($dates);
+    $dayCount = count($dates);
+    $what = number_format($dayCount) . ($dayCount === 1 ? ' day' : ' days') . " ({$first} to {$last}), " . number_format(count($rows)) . (count($rows) === 1 ? ' row' : ' rows');
+    $noTotals = count($dates) - count($dayRows);
+    $warning = $noTotals ? "\nNote: " . number_format($noTotals) . ($noTotals === 1 ? ' day has' : ' days have') . " rows but no day row, so the totals leave out its views and visitors." : '';
+
+    if ($dryRun) {
+        echo "Would import {$what} from " . terminalSafe($source) . ' into ' . terminalSafe($site) . '.' . $laterNote . $warning . "\n";
+        return;
+    }
+
+    $hasNotes = (bool) $db->query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'annotations'")->fetchColumn();
+    try {
+        $db->exec('BEGIN IMMEDIATE');
+        $stmt = $db->prepare('SELECT note_id FROM imports WHERE site = ?');
+        $stmt->execute([$site]);
+        $noteId = $stmt->fetchColumn() ?: null;
+        $db->prepare('DELETE FROM imported WHERE site = ?')->execute([$site]);
+        $insert = $db->prepare('INSERT INTO imported (site, date, kind, key, views, visitors) VALUES (?, ?, ?, ?, ?, ?)');
+        foreach ($rows as $k => [$views, $visitors]) {
+            [$date, $kind, $key] = explode("\t", $k, 3);
+            $insert->execute([$site, $date, $kind, $key, $views, $visitors]);
+        }
+        // The note over the imported days: the same one again on a new import, if it is still there
+        if ($hasNotes) {
+            $label = "Imported from {$source}";
+            $updated = false;
+            if ($noteId) {
+                $stmt = $db->prepare('UPDATE annotations SET date = ?, end_date = ?, label = ? WHERE id = ? AND site = ?');
+                $stmt->execute([$first, $last, $label, $noteId, $site]);
+                $updated = $stmt->rowCount() > 0;
+            }
+            if (!$updated) {
+                $db->prepare('INSERT INTO annotations (site, date, end_date, label, created_at) VALUES (?, ?, ?, ?, ?)')->execute([$site, $first, $last, $label, date('Y-m-d H:i:s')]);
+                $noteId = (int) $db->lastInsertId();
+            }
+        }
+        $db->prepare('INSERT INTO imports (site, source, first_day, last_day, note_id, imported_at) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (site) DO UPDATE SET source = excluded.source, first_day = excluded.first_day, last_day = excluded.last_day, note_id = excluded.note_id, imported_at = excluded.imported_at')
+            ->execute([$site, $source, $first, $last, $noteId, date('Y-m-d H:i:s')]);
+        $db->exec('COMMIT');
+    } catch (PDOException $e) {
+        if ($db->inTransaction()) $db->exec('ROLLBACK');
+        $locked = str_contains($e->getMessage(), 'locked') || str_contains($e->getMessage(), 'busy');
+        fwrite(STDERR, ($locked ? 'Database is locked: try again.' : 'Could not import: ' . $e->getMessage()) . " Nothing was imported.\n");
+        exit(1);
+    }
+
+    echo "Imported {$what} from " . terminalSafe($source) . ' into ' . terminalSafe($site) . '.' . $laterNote . $warning . "\n";
+    echo "The chart marks them with a note. Bounce rate, entry and exit pages and time per visitor count only Puls's own days.\n";
+}
+
+/** php puls import:remove [<site>] [--yes]: takes a site's imported history out again, and its chart note */
+function importRemove(array $config, ?string $site, bool $yes): void
+{
+    $db = importDb($config['db_path']);
+    $imports = $db->query('SELECT site, source, first_day, last_day, note_id FROM imports ORDER BY site')->fetchAll(PDO::FETCH_ASSOC);
+    if (!$imports) {
+        echo "No imported history.\n";
+        return;
+    }
+    if ($site === null) {
+        foreach ($imports as $i => $r) echo '  ' . ($i + 1) . '. ' . terminalSafe($r['site']) . ': ' . terminalSafe($r['source']) . ", {$r['first_day']} to {$r['last_day']}\n";
+        $pick = (int) prompt("\nRemove which (number): ");
+        if (!isset($imports[$pick - 1])) {
+            echo "Aborted.\n";
+            exit(1);
+        }
+        $site = $imports[$pick - 1]['site'];
+    }
+    $found = array_values(array_filter($imports, fn ($r) => $r['site'] === $site))[0] ?? null;
+    if (!$found) {
+        fwrite(STDERR, 'No imported history for ' . terminalSafe($site) . ".\n");
+        exit(1);
+    }
+    $shown = terminalSafe($found['source']) . " history of " . terminalSafe($site) . " ({$found['first_day']} to {$found['last_day']})";
+    if (!$yes && strtolower(prompt("Remove the imported {$shown}? Puls's own visits stay. [y/N] ")) !== 'y') {
+        echo "Aborted.\n";
+        exit(1);
+    }
+    $db->exec('BEGIN IMMEDIATE');
+    $stmt = $db->prepare('DELETE FROM imported WHERE site = ?');
+    $stmt->execute([$site]);
+    $rows = $stmt->rowCount();
+    $db->prepare('DELETE FROM imports WHERE site = ?')->execute([$site]);
+    if ($found['note_id'] && $db->query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'annotations'")->fetchColumn()) {
+        $db->prepare('DELETE FROM annotations WHERE id = ? AND site = ?')->execute([$found['note_id'], $site]);
+    }
+    $db->exec('COMMIT');
+    echo "Removed the imported {$shown}: " . number_format($rows) . ($rows === 1 ? ' row' : ' rows') . ".\n";
+}
+
+// =====================================================================
 // backup
 // =====================================================================
 
@@ -2386,6 +2690,9 @@ function printHelp(): void
       php puls posts:list [<site>]             List the latest posts
                 [--days=30]
       php puls posts:remove [<id>] [--yes]     Remove a post deleted on the platform, or sent to the wrong site
+      php puls import <file.csv> --site=<site> Import history from the tool used before Puls, for the days
+                --source=<tool> [--dry-run]    before the site's first pageview (php puls import for the format)
+      php puls import:remove [<site>] [--yes]  Take a site's imported history out again
       php puls backup [<dir>] [--keep=7]       A checked, compressed copy of the database, in data/backups/
                                                by default, keeping the newest 7 (for a nightly job)
 
@@ -2398,6 +2705,8 @@ function printHelp(): void
       --ids      Collapse numeric path segments to :id (/lead/1234 -> /lead/:id).
       --tokens   Replace token segments (16+ letters and digits, or a UUID) with :token.
       --dry-run  Show what would change without writing.
+      --site     The site an import belongs to.
+      --source   The tool imported from, as the chart names it ("Google Analytics").
       --yes      Remove or revoke without asking first, for a script.
       --new      Group a site before its first visit (sites:group).
       --merge    Rename into a site that already has visits, joining the two (sites:rename).

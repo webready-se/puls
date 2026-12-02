@@ -3122,3 +3122,26 @@ test('a request does not wait for another from the same browser while that one r
     expect($done['heavy'])->toBeGreaterThan(0.3)
         ->and($done['light'])->toBeLessThan($done['heavy'] - 0.2);
 });
+
+test('api says which days are imported history, counts them in the totals, and that a filter leaves them out', function () {
+    $site = 'imported-' . uniqid();
+    $token = createTestShareToken($site);
+    $db = getTestDb();
+    $first = date('Y-m-d', strtotime('-20 days'));
+    $last = date('Y-m-d', strtotime('-10 days'));
+    $db->prepare('INSERT INTO pageviews (created_at, site, path, visitor_hash) VALUES (?, ?, ?, ?)')->execute([date('Y-m-d 12:00:00', strtotime('-2 days')), $site, '/', 'v']);
+    $db->prepare('INSERT INTO imported (site, date, kind, key, views, visitors) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, $last, 'day', '', 40, 30]);
+    $db->prepare('INSERT INTO imports (site, source, first_day, last_day, imported_at) VALUES (?, ?, ?, ?, ?)')->execute([$site, 'Google Analytics', $first, $last, date('Y-m-d H:i:s')]);
+
+    $data = json_decode(http('GET', "/?api&days=30&share={$token}")['body'], true);
+    expect($data['imported'])->toBe(['sources' => ['Google Analytics'], 'from' => $first, 'to' => $last, 'shown' => true])
+        ->and($data['totals'])->toBe(['views' => 41, 'visitors' => 31])
+        ->and($data['bounceRate'])->toEqual(100);
+
+    $filtered = json_decode(http('GET', "/?api&days=30&channel=Direct&share={$token}")['body'], true);
+    expect($filtered['imported']['shown'])->toBeFalse();
+
+    $report = http('GET', "/?api&days=30&format=md&share={$token}")['body'];
+    expect($report)->toContain('are imported from Google Analytics, which counted them its own way')
+        ->and(json_decode(http('GET', "/?api&days=7&share={$token}")['body'], true)['imported'])->toBeNull();
+});
