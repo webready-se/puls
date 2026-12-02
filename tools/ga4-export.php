@@ -32,29 +32,7 @@ const REPORTS = [
     'language' => [['languageCode'], ['screenPageViews']],
 ];
 
-// GA4's default channel groups as Puls's channels. Puls's Social is the big networks, so video and
-// shopping are Referral; whatever else GA4 names is paid (Paid Search, Display, Cross-network ...)
-const CHANNELS = [
-    'Direct' => 'Direct', 'Organic Search' => 'Organic search', 'Referral' => 'Referral', 'Organic Social' => 'Social',
-    'AI Assistant' => 'AI', 'Email' => 'Campaign', 'Affiliates' => 'Campaign', 'SMS' => 'Campaign',
-    'Mobile Push Notifications' => 'Campaign', 'Unassigned' => 'Campaign', 'Organic Video' => 'Referral', 'Organic Shopping' => 'Referral',
-];
-// The browsers Puls names (detect_browser): the rest are Other
-const BROWSERS = [
-    'Chrome' => 'Chrome', 'Samsung Internet' => 'Chrome', 'Android Webview' => 'Chrome', 'Safari' => 'Safari',
-    'Safari (in-app)' => 'Safari', 'Edge' => 'Edge', 'Firefox' => 'Firefox', 'Opera' => 'Opera',
-];
-const DEVICES = ['desktop' => 'Desktop', 'mobile' => 'Mobile', 'tablet' => 'Tablet'];
-// GA4 names organic search by the engine, Puls by its name
-const ENGINES = ['google' => 'Google', 'bing' => 'Bing', 'duckduckgo' => 'DuckDuckGo', 'yahoo' => 'Yahoo'];
-// What GA4 writes where a value is missing, and what its manual campaign fields fall back to
-const NONE = ['', '(not set)', '(none)', '(direct)', '(organic)', '(referral)', '(other)'];
-
-function fail(string $message): never
-{
-    fwrite(STDERR, $message . "\n");
-    exit(1);
-}
+require __DIR__ . '/ga4-map.php';
 
 $options = [];
 foreach (array_slice($argv, 1) as $arg) {
@@ -68,13 +46,6 @@ foreach (['from', 'to'] as $o) {
     if (isset($options[$o]) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $options[$o])) fail("--{$o} is a date as 2024-03-01.");
 }
 if (!function_exists('curl_init') || !function_exists('openssl_sign')) fail('This needs PHP with the curl and openssl extensions.');
-
-// Puls's own names for sources (Facebook for m.facebook.com, ChatGPT for chatgpt.com), read from
-// public/index.php so the two never drift apart. That file routes when included, so the function
-// alone is taken out of it
-$source = file_get_contents(__DIR__ . '/../public/index.php');
-if (!preg_match('/^function normalize_referrer\(.*?^}\n/ms', $source, $fn)) fail('normalize_referrer() not found in public/index.php.');
-eval($fn[0]);
 
 function base64url(string $data): string
 {
@@ -138,14 +109,14 @@ foreach (REPORTS as $kind => [$dimensions, $metrics]) {
         foreach ($data['rows'] ?? [] as $r) {
             $d = array_column($r['dimensionValues'], 'value');
             $m = array_map('intval', array_column($r['metricValues'], 'value'));
-            $date = substr($d[0], 0, 4) . '-' . substr($d[0], 4, 2) . '-' . substr($d[0], 6, 2);
+            $date = ga_date($d[0]);
             $views = in_array('screenPageViews', $metrics, true) ? $m[0] : 0;
             $visitors = in_array('totalUsers', $metrics, true) ? $m[count($m) - 1] : 0;
             $key = match ($kind) {
                 'day' => '',
                 'hour' => (string) (int) $d[1],
                 'path' => $d[1],
-                'referrer' => in_array($d[1], NONE, true) ? null : (ENGINES[strtolower($d[1])] ?? normalize_referrer($d[1])),
+                'referrer' => ga_source($d[1]),
                 // GA4 fills the manual campaign fields from the referrer when there was no campaign
                 // (google / organic / (organic)), so a row is a campaign only with a medium or a
                 // campaign name of its own
