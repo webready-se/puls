@@ -3993,6 +3993,18 @@ function is_linking_page(string $referrer, string $path): bool
     return $refPath !== explode('?', $path, 2)[0];
 }
 
+/**
+ * The first bot visit to keep: the oldest at or after a time. Rowids follow time, so it is read in
+ * rowid order and stops at the first it finds, after the few rows a night removes. NOT INDEXED,
+ * since with the daily statistics SQLite took the (site, created_at) index for every site and
+ * sorted every visit by id instead: 30 s on millions of visits, run by each bot visit after
+ * midnight until one finished, while PHP's workers ran out and tracking calls timed out
+ */
+function bot_visits_keep_from_sql(): string
+{
+    return 'SELECT id FROM bot_visits NOT INDEXED WHERE created_at >= ? ORDER BY id LIMIT 1';
+}
+
 function cleanup_bot_visits(PDO $db, int $days): void
 {
     if ($days <= 0) return;
@@ -4001,7 +4013,7 @@ function cleanup_bot_visits(PDO $db, int $days): void
 
     // Rowids follow time, so what goes is a range at the start of the table. Deleted in batches:
     // on a busy install that is a whole day's visits, and tracking waits for each write
-    $stmt = $db->prepare('SELECT id FROM bot_visits WHERE created_at >= ? ORDER BY id LIMIT 1');
+    $stmt = $db->prepare(bot_visits_keep_from_sql());
     $stmt->execute([date('Y-m-d H:i:s', strtotime("-{$days} days"))]);
     $keepFrom = $stmt->fetchColumn() ?: PHP_INT_MAX;
     $stmt->closeCursor();

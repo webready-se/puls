@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Puls no longer stalls for a minute or two at midnight.** The first bot visits after midnight each looked up which old bot visits to remove, and on an install with millions of them SQLite answered through an index and a sort that took 30 seconds on a small server, the time PHP-FPM gives a request: each was stopped and the next began again, until one finished. Meanwhile PHP's workers ran out, so tracking calls for every site timed out, and on a server where PHP serves other sites too, those waited as well. The lookup now reads the visits in time order and stops at the first it keeps, in a few milliseconds.
+
 - **A deploy reaches a browser that had the dashboard open before it, not only a release.** The dashboard's and the login page's scripts and stylesheets were linked with the release's number alone, and Nginx serves them without a cache lifetime, so a browser kept the old ones for hours by its own guess and ran the old script against the new API. Their addresses now carry a hash of the files as well, so a changed file is a new address.
 
 - **A long chart note's tooltip wraps and stays inside the chart.** It ran on one line as wide as the note, so a long note was cut off at the chart's edge, also on a day a scroll had brought to the edge, which only the first and last day were kept inside of. It now wraps at 300 pixels and is moved in when it would stick out.
