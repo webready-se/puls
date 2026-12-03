@@ -1,5 +1,8 @@
 <?php
 
+// runCli() for the CLI test below, so the file runs on its own too
+require_once __DIR__ . '/../Support/helpers.php';
+
 function botDaysDb(): PDO
 {
     $dir = sys_get_temp_dir() . '/puls-bot-days-' . uniqid();
@@ -90,6 +93,22 @@ test('retention takes every old visit, in batches, and stops at the first it kee
     cleanup_bot_visits($db, 30);
 
     expect((int) $db->query('SELECT COUNT(*) FROM bot_visits')->fetchColumn())->toBe(1);
+});
+
+test('retention finds the first visit to keep in time order, without sorting the visits, once the planner has statistics', function () {
+    // With a few sites and the daily statistics (refresh_statistics), SQLite answered this through
+    // the (site, created_at) index for every site and sorted every visit by id: 30 s on an install
+    // of millions of visits, run by each bot visit after midnight until one finished, while PHP's
+    // workers ran out and tracking calls timed out
+    $db = botDaysDb();
+    $db->beginTransaction();
+    for ($i = 0; $i < 20000; $i++) addBotVisit($db, 'site' . ($i % 3) . '.example', 'Googlebot', 'Search engine', date('Y-m-d H:i:s', strtotime('-100 days') + $i * 400));
+    $db->commit();
+    refresh_statistics($db);
+
+    $plan = $db->prepare('EXPLAIN QUERY PLAN ' . bot_visits_keep_from_sql());
+    $plan->execute([date('Y-m-d H:i:s', strtotime('-90 days'))]);
+    expect(implode(' / ', array_column($plan->fetchAll(PDO::FETCH_ASSOC), 'detail')))->toBe('SCAN bot_visits');
 });
 
 test('retention removes everything when every visit is old', function () {
