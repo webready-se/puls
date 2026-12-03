@@ -105,10 +105,105 @@ it('replaces the last import of the site, keeping its one note, and writes nothi
         ->and(importNotes($this->dbPath))->toBe([['site' => 'shop.example', 'date' => '2026-03-05', 'end_date' => '2026-03-05', 'label' => 'Imported from Matomo']]);
 });
 
-it('needs a site and a source', function () {
-    $result = importCsv($this->tmpDir, "date,kind,key,views,visitors\n", ['--site=shop.example']);
-    expect($result['exit'])->toBe(1)
-        ->and($result['output'])->toContain('Usage: php puls import <file.csv> --site=<site> --source=<tool> [--dry-run]');
+it('needs a site, and a source for its own CSV', function () {
+    $noSite = importCsv($this->tmpDir, "date,kind,key,views,visitors\n", ['--source=Matomo']);
+    expect($noSite['exit'])->toBe(1)
+        ->and($noSite['output'])->toContain('Usage: php puls import <file>... --site=<site> [--source=<tool>] [--dry-run]');
+
+    $noSource = importCsv($this->tmpDir, "date,kind,key,views,visitors\n2026-03-01,day,,10,6\n", ['--site=shop.example']);
+    expect($noSource['exit'])->toBe(1)
+        ->and($noSource['output'])->toStartWith('--source names the tool the history came from');
+});
+
+/** One of GA4's report exports, as its CSV download is written: no BOM and no newline at the end */
+function gaExport(string $title, array $lines): string
+{
+    return "# ----------------------------------------\r\n# {$title}\r\n# Konto: Example\r\n# Egendom: shop.example\r\n# ----------------------------------------\r\n# \r\n# Alla användare\r\n# Startdatum: 20260301\r\n# Slutdatum: 20260302\r\n" . implode("\r\n", $lines);
+}
+
+function gaReports(): array
+{
+    return [
+        'pages' => gaExport('Sidor och skärmar: Sidsökväg och skärmklass', [
+            'Sidsökväg och skärmklass,Datum,Visningar,Aktiva användare,Visningar per aktiv användare',
+            '/,20260301,10,6,1.6', '/about/,20260301,4,3,1.3', '/,20260302,5,4,1.25',
+        ]),
+        'users' => gaExport('Användarförvärv', [
+            'Primär kanalgrupp för användarens första interaktion (Standardkanalgrupp),Datum,Totalt antal användare,Nya användare',
+            'Direct,20260301,5,5', 'Organic Search,20260301,3,3', 'Direct,20260302,4,4',
+        ]),
+        'channels' => gaExport('Trafikförvärv', [
+            'Primär kanalgrupp för session (Standardkanalgrupp),Datum,Sessioner,Engagerade sessioner',
+            'Direct,20260301,6,2', 'Organic Search,20260301,4,2', 'Direct,20260302,4,1',
+        ]),
+        // One made in English
+        'sources' => gaExport('Traffic acquisition: Session source', [
+            'Session source,Date,Sessions,Engaged sessions',
+            '(direct),20260301,6,2', 'google,20260301,3,2', 'm.facebook.com,20260301,1,0', '(direct),20260302,4,1',
+        ]),
+    ];
+}
+
+it('reads GA4\'s report exports piped in one stream, in any order, scaling sessions to the day\'s visitors', function () {
+    $r = gaReports();
+    // cat joins each file's last row to the next one's first line, since GA4's files end without a newline
+    $result = runCli($this->tmpDir, 'import', ['-', '--site=shop.example'], $r['sources'] . $r['pages'] . $r['channels'] . $r['users']);
+
+    expect($result['exit'])->toBe(0)
+        ->and($result['output'])->toContain('Read Pages and screens: 3 rows, 2026-03-01 to 2026-03-02.')
+        ->and($result['output'])->toContain('Imported 2 days (2026-03-01 to 2026-03-02), 10 rows from Google Analytics into shop.example.')
+        ->and(importedRows($this->dbPath))->toBe([
+            // 1 March: 8 visitors in 10 sessions, so each session counts 0.8
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'channel', 'key' => 'Direct', 'views' => 0, 'visitors' => 5],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'channel', 'key' => 'Organic search', 'views' => 0, 'visitors' => 3],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'day', 'key' => '', 'views' => 14, 'visitors' => 8],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'path', 'key' => '/', 'views' => 10, 'visitors' => 6],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'path', 'key' => '/about', 'views' => 4, 'visitors' => 3],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'referrer', 'key' => 'Facebook', 'views' => 0, 'visitors' => 1],
+            ['site' => 'shop.example', 'date' => '2026-03-01', 'kind' => 'referrer', 'key' => 'Google', 'views' => 0, 'visitors' => 2],
+            ['site' => 'shop.example', 'date' => '2026-03-02', 'kind' => 'channel', 'key' => 'Direct', 'views' => 0, 'visitors' => 4],
+            ['site' => 'shop.example', 'date' => '2026-03-02', 'kind' => 'day', 'key' => '', 'views' => 5, 'visitors' => 4],
+            ['site' => 'shop.example', 'date' => '2026-03-02', 'kind' => 'path', 'key' => '/', 'views' => 5, 'visitors' => 4],
+        ]);
+});
+
+it('reads GA4\'s exports as files too, and says what is missing when only the pages are given', function () {
+    file_put_contents($this->tmpDir . '/pages.csv', gaReports()['pages']);
+    $result = runCli($this->tmpDir, 'import', [$this->tmpDir . '/pages.csv', '--site=shop.example']);
+    expect($result['exit'])->toBe(0)
+        ->and($result['output'])->toContain('Note: Without User acquisition, the history has no visitors per day');
+});
+
+it('says what to do when a GA4 export lacks Date, is not a report Puls reads, or comes twice', function () {
+    $noDate = gaExport('Sidor och skärmar', ['Sidsökväg och skärmklass,Visningar,Aktiva användare', '/,10,6']);
+    expect(runCli($this->tmpDir, 'import', ['-', '--site=shop.example'], $noDate)['output'])
+        ->toBe("stdin has no Date column. In the report, add Date as secondary dimension (the + by the table's first column) and download it again. Nothing was imported.");
+
+    $events = gaExport('Händelser', ['Händelsenamn,Datum,Antal händelser', 'click,20260301,3']);
+    expect(runCli($this->tmpDir, 'import', ['-', '--site=shop.example'], $events)['output'])
+        ->toContain('its first column, "händelsenamn", is not one of the reports Puls reads');
+
+    $pages = gaReports()['pages'];
+    expect(runCli($this->tmpDir, 'import', ['-', '--site=shop.example'], $pages . $pages)['output'])
+        ->toEndWith('Pages and screens came twice: give each report once. Nothing was imported.')
+        // Stopped before the database was opened
+        ->and((new PDO('sqlite:' . $this->dbPath))->query("SELECT COUNT(*) FROM sqlite_master WHERE name = 'imported'")->fetchColumn())->toBe(0);
+});
+
+it('names sources and GA4\'s channels as Puls and the Data API tool do', function () {
+    $pairs = function (string $file, string $function) {
+        preg_match('/function ' . $function . '\(.*?\$map = \[(.*?)\];/s', file_get_contents(__DIR__ . '/../../' . $file), $m);
+        preg_match_all("/'([^']+)'\\s*=>\\s*'([^']+)'/", $m[1], $p, PREG_SET_ORDER);
+        return array_column($p, 2, 1);
+    };
+    $constant = function (string $file, string $name) {
+        preg_match('/const ' . $name . ' = \[(.*?)\];/s', file_get_contents(__DIR__ . '/../../' . $file), $m);
+        preg_match_all("/'([^']+)'\\s*=>\\s*'([^']+)'/", $m[1], $p, PREG_SET_ORDER);
+        return array_column($p, 2, 1);
+    };
+    expect($pairs('puls', 'importSourceName'))->toBe($pairs('public/index.php', 'normalize_referrer'))->not->toBeEmpty()
+        ->and($constant('puls', 'GA_CHANNELS'))->toBe($constant('tools/ga4-export.php', 'CHANNELS'))->not->toBeEmpty()
+        ->and($constant('puls', 'GA_ENGINES'))->toBe($constant('tools/ga4-export.php', 'ENGINES'));
 });
 
 it('says when a day has rows but no day row, since the totals then leave it out', function () {
