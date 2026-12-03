@@ -1718,11 +1718,25 @@ function get_api_data(array $config, array $user): string
         $stmt = $db->prepare("SELECT CAST(strftime('%H', created_at) AS INTEGER) as hour, COUNT(*) as views, COUNT(DISTINCT visitor_hash) as visitors FROM pageviews WHERE created_at >= ? AND created_at < ? {$siteFilter} {$pathFilter} {$channelFilter} GROUP BY hour");
         $stmt->execute(array_merge([$hoursDay, date('Y-m-d', strtotime($hoursDay . ' +1 day'))], $siteParams, $pathParams, $channelParams));
         $byHour = array_column($stmt->fetchAll(PDO::FETCH_ASSOC), null, 'hour');
+        // A day of imported history (create_import_tables) has no rows: its hours are the import's
+        // pageviews per hour, when it carried them, and no visitors per hour, which no import holds.
+        // Under a filter it stays empty, as the chart does
+        $imported = null;
+        if (!$byHour && !$path && !$channel && !$language) {
+            $importScope = $site ? [$site] : (!empty($allowedSites) ? $allowedSites : null);
+            if (imported_span($db, $importScope, $hoursDay, date('Y-m-d', strtotime($hoursDay . ' +1 day')))) {
+                $where = $importScope === null ? '' : ' AND site IN (' . implode(',', array_fill(0, count($importScope), '?')) . ')';
+                $stmt = $db->prepare("SELECT CAST(key AS INTEGER) as hour, SUM(views) as views, 0 as visitors FROM imported WHERE kind = 'hour' AND date = ?{$where} GROUP BY hour");
+                $stmt->execute(array_merge([$hoursDay], $importScope ?? []));
+                $byHour = array_column($stmt->fetchAll(PDO::FETCH_ASSOC), null, 'hour');
+                $imported = ['hours' => (bool) $byHour];
+            }
+        }
         $hours = [];
         for ($h = 0; $h < 24; $h++) {
             $hours[] = ['hour' => $h, 'views' => (int) ($byHour[$h]['views'] ?? 0), 'visitors' => (int) ($byHour[$h]['visitors'] ?? 0)];
         }
-        return json_encode(['date' => $hoursDay, 'hours' => $hours, 'today' => date('Y-m-d'), 'hourNow' => (int) date('G')]);
+        return json_encode(['date' => $hoursDay, 'hours' => $hours, 'imported' => $imported, 'today' => date('Y-m-d'), 'hourNow' => (int) date('G')]);
     }
 
     // Previous period for trend comparison (same length, immediately before current period)

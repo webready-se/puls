@@ -1757,7 +1757,15 @@
     var posts = postsMode && lastData && lastData.posts ? lastData.posts.filter(function(p) { return p.date === hourDay; }) : [];
     var postHours = {};
     posts.forEach(function(p) { postHours[+p.time.slice(0, 2)] = true; });
-    if (data) {
+    // A day of imported history: its pageviews per hour when the import carried them, never its
+    // visitors per hour, which no import holds
+    var missing = data && data.imported && (!data.imported.hours ? 'The imported history has no hours for this day.' :
+      key === 'visitors' ? 'The imported history has pageviews by hour, not visitors.' : '');
+    if (missing) {
+      sub = 'Imported';
+      body = '<p class="hours-missing muted">' + esc(missing) + '</p>' + hourPosts(posts);
+    } else if (data) {
+      if (data.imported) sub = 'Imported' + zoneNote();
       // Today's hours still to come have no bar
       var last = data.date === data.today ? data.hourNow : 23;
       var max = Math.max.apply(null, data.hours.map(function(r) { return r[key]; }).concat([1]));

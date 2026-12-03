@@ -552,6 +552,8 @@ body {
 .hours-chart, .hours-loading { height: 136px; }
 .hours-chart { display: flex; align-items: flex-end; gap: 4px; padding-top: 22px; }
 .hours-loading { display: flex; align-items: center; justify-content: center; font-size: 13px; }
+/* A day of imported history without the hours asked for */
+.hours-missing { margin: 0; padding: 28px 0; text-align: center; font-size: 13px; }
 .hour-col { position: relative; flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; container-type: inline-size; }
 .hour-col:hover { z-index: 10; }
 .hour-label { font-size: 10px; color: var(--text-3); white-space: nowrap; }
