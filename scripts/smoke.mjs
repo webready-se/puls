@@ -139,6 +139,8 @@ async function main() {
     }
     $db->prepare("INSERT INTO annotations (site, date, end_date, label, created_at) VALUES ('blog.example.com', ?, ?, 'Imported from Google Analytics', '$now')")->execute([$first, $last]);
     $db->prepare("INSERT INTO imports (site, source, first_day, last_day, kinds, note_id, imported_at) VALUES ('blog.example.com', 'Google Analytics', ?, ?, 'day,path', ?, '$now')")->execute([$first, $last, $db->lastInsertId()]);
+    // A page goal with a target there, which counts Puls's own days only
+    $db->exec("INSERT INTO goals (site, path, label, type, target, target_period, created_at) VALUES ('blog.example.com', '/', 'Front page', 'page', 7, 'week', '$now')");
     // A version that sorts first as text but is the newest by number (9.10.0 after 9.9.2)
     $db->prepare("INSERT OR IGNORE INTO app_versions (site, version, first_seen) VALUES ('demo.example.com', '9.10.0', ?)")->execute([date('Y-m-d')]);
   `, dbPath]);
@@ -1333,23 +1335,46 @@ async function main() {
   if (postsShown.result?.value) failures.push(postsShown.result.value);
 
   // 9d. Imported history: its days are in the chart under their note, and bounce rate and time say
-  // which days they count, or that a period of imported days alone has none
-  for (const [from, to, want] of [[day(60), day(0), 'Counted since'], [day(60), day(40), 'Not in imported days']]) {
+  // which days they count, or that a period of imported days alone has none. Then a period of
+  // Puls's own after them: no trend against the imported days, and Compare names their tool
+  for (const [from, to, want] of [[day(60), day(0), 'Counted since'], [day(60), day(40), 'Not in the Google Analytics history'], [day(29), day(0), 'switch']]) {
     const site = await send('Runtime.evaluate', { expression: `(() => { const s = localStorage.getItem('puls-site'); localStorage.setItem('puls-site', 'blog.example.com'); localStorage.setItem('puls-from', '${from}'); localStorage.setItem('puls-to', '${to}'); return s; })()`, returnByValue: true });
     const waitImported = loaded();
     await send('Page.navigate', { url: `${base}/` });
     await waitImported;
     const importedView = async (want) => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (want === 'switch') {
+        for (let t = 0; t < 5000 && !document.querySelector('.stat'); t += 100) await sleep(100);
+        const fails = [];
+        const stats = [...document.querySelectorAll('.stat')];
+        if (stats.slice(0, 4).some((s) => s.querySelector('.stat-trend'))) fails.push('no trend arrows against a previous period of imported days');
+        if (document.querySelector('.stat-note')) fails.push('a period of Puls\'s own days alone has no "Counted since"');
+        // Compare as an earlier step left it, put back afterwards
+        const wasOn = !!document.querySelector('.chart-legend-top');
+        if (!wasOn) document.querySelector('[data-action="toggle-compare"]')?.click();
+        for (let t = 0; t < 3000 && !document.querySelector('.chart-legend-top'); t += 100) await sleep(100);
+        const legend = document.querySelector('.chart-legend-top')?.textContent || '';
+        if (!legend.includes('Previous period, partly from Google Analytics')) fails.push(`Compare says its previous period is partly imported (says "${legend}")`);
+        if (!wasOn) document.querySelector('[data-action="toggle-compare"]')?.click();
+        return fails;
+      }
       const notes = () => [...document.querySelectorAll('.stat-note')].map((n) => n.textContent);
       for (let t = 0; t < 5000 && notes().length < 2; t += 100) await sleep(100);
       const fails = [];
       if (notes().length !== 2 || !notes().every((n) => n.startsWith(want))) fails.push(`bounce rate and time say "${want}" (say ${notes().join(' | ') || 'nothing'})`);
       if (!document.querySelector('#chart-card .chart-col.in-note')) fails.push('the imported days lie under their note on the chart');
-      if (want === 'Not in imported days' && [...document.querySelectorAll('.stat-value')][2]?.textContent !== '–') fails.push('a period of imported days alone shows no bounce rate');
+      if (want !== 'Counted since' && [...document.querySelectorAll('.stat-value')][2]?.textContent !== '–') fails.push('a period of imported days alone shows no bounce rate');
       // The import carried days and pages: browsers count Puls's own days, pages do not say so
       if (!document.querySelector('[data-panel="browsers"] .panel-note')?.textContent.startsWith(want)) fails.push(`browsers, which the import did not carry, say "${want}"`);
       if (document.querySelector('[data-panel="popular"] .panel-note')) fails.push('pages, which the import carried, have no note');
+      // Goals count Puls's own days, and each tile says how many: the 35 after the import, so 7 a
+      // week is 35. A period of imported days alone shows a dash and no target bar
+      const goalTile = [...document.querySelectorAll('.goal-tile')].find((t) => t.textContent.includes('Front page'));
+      const target = goalTile?.querySelector('.goal-target')?.textContent || '';
+      const goalNote = goalTile?.querySelector('.goal-note')?.textContent || '';
+      if (want === 'Counted since' && (!/ \/ 35\b/.test(target) || !goalNote.startsWith('In the 35 days since'))) fails.push(`a goal counts and says Puls's own 35 days (says "${goalNote}", target "${target}")`);
+      if (want !== 'Counted since' && (goalTile?.querySelector('.goal-value')?.textContent !== '–' || !goalTile?.querySelector('.goal-meta')?.textContent.startsWith(want) || goalTile?.querySelector('.goal-meter') || !target.startsWith('Target 7 per week'))) fails.push(`a goal over imported days alone shows a dash, "${want}" and its target without a bar`);
       if (want === 'Counted since') {
         // The chart opens on the latest days, past the band: its label is pinned at the left edge
         // only while the band is there and its own label is scrolled out
@@ -1365,7 +1390,7 @@ async function main() {
         // An imported day without hours says so in its hours card, rather than showing none
         inBand?.click();
         for (let t = 0; t < 5000 && !document.querySelector('.hours-missing'); t += 100) await sleep(100);
-        if (document.querySelector('.hours-missing')?.textContent !== 'The imported history has no hours for this day.') fails.push('an imported day without hours says so in its hours card');
+        if (document.querySelector('.hours-missing')?.textContent !== 'The Google Analytics history has no hours for this day.') fails.push('an imported day without hours says so in its hours card');
         document.querySelector('[data-action="close-hours"]')?.click();
       }
       return fails;
@@ -1601,7 +1626,7 @@ async function main() {
     failures.forEach((f) => console.error('  - ' + f));
     process.exitCode = 1;
   } else {
-    console.log('Dashboard smoke test passed: load, section order, islands kept across a refresh, bots, pages to fix and tools folded with a summary (a click opens and is remembered), release markers (newest by number, tip on hover or tap, one line), posts (a dot on their day in the main and event chart, how many in the tooltip\'s hint line, which keeps its height so the tallest day\'s fits, the count in the day\'s label, a Posts button only when the period has one, off remembered across a reload; the day\'s posts in its hours card with a link only to a web address and a dot under their hour), breakdown card (count, sparkline, Show all) and its details, arranging cards (keys, drag), renaming a card in place (Enter, saved on blur), undo for card and goal removal, hostile event, path and site names render as text, entry page bounce, annotations (shared view, add, relabel, remove), excluding your own address in Settings, Settings as an overview (folded with a summary that follows changes, the note hint opens Chart notes, folded again on the next open), keyboard drill-down, group by version, funnel incl. unseen event, compare, 90 days, a day without visits (a faint bar that says 0, its tooltip at full strength, no Compare without visits before), chart tab remembered, times in the configured zone (named in the footer for a viewer elsewhere), Today period wording, a period without visits on a tracked site (Today says the page updates by itself, a longer one where to look, no snippet), light theme, All sites (site picker: list under its button, arrow keys, Home and End, typing a name, the mouse moving the one highlight, Escape, a click outside and CMD+K close it; site overview, a row opens the site and is remembered; sites under their group in the picker and the overview, a group\'s header sums its sites, Other sites only counted, a group folds on its header and is remembered, headers on one line at phone width), sites in CMD+K (listed at once, filtered with names that start with the query first, a group\'s name matching its sites, / for pages only, Enter opens the first), a dash for Time / session and Bounce rate under a page filter, logged-in goal for an unseen event (dimmed tile, target bar), tabs pattern, dialog focus trap, status announcements, the tracking script\'s puls.page() (queued, the current URL once, a path or a full URL through data-query and the id rule, another site ignored; engaged time sent when hidden and before the next pageview, once per total, nothing under a second, two minutes at most after the last input, a playing video as input), a white-labelled install\'s name in a shared link\'s tab, a post\'s time on a 12-hour install, a shared page\'s tracking script from another Puls, Reduce Motion (no animation repeats forever, no smooth scroll), imported history (its days under their note, whose label stays at the chart\'s edge while scrolling, bounce rate, time and the cards of kinds it lacks saying which days they count, an imported day without hours saying so). No JS errors.');
+    console.log('Dashboard smoke test passed: load, section order, islands kept across a refresh, bots, pages to fix and tools folded with a summary (a click opens and is remembered), release markers (newest by number, tip on hover or tap, one line), posts (a dot on their day in the main and event chart, how many in the tooltip\'s hint line, which keeps its height so the tallest day\'s fits, the count in the day\'s label, a Posts button only when the period has one, off remembered across a reload; the day\'s posts in its hours card with a link only to a web address and a dot under their hour), breakdown card (count, sparkline, Show all) and its details, arranging cards (keys, drag), renaming a card in place (Enter, saved on blur), undo for card and goal removal, hostile event, path and site names render as text, entry page bounce, annotations (shared view, add, relabel, remove), excluding your own address in Settings, Settings as an overview (folded with a summary that follows changes, the note hint opens Chart notes, folded again on the next open), keyboard drill-down, group by version, funnel incl. unseen event, compare, 90 days, a day without visits (a faint bar that says 0, its tooltip at full strength, no Compare without visits before), chart tab remembered, times in the configured zone (named in the footer for a viewer elsewhere), Today period wording, a period without visits on a tracked site (Today says the page updates by itself, a longer one where to look, no snippet), light theme, All sites (site picker: list under its button, arrow keys, Home and End, typing a name, the mouse moving the one highlight, Escape, a click outside and CMD+K close it; site overview, a row opens the site and is remembered; sites under their group in the picker and the overview, a group\'s header sums its sites, Other sites only counted, a group folds on its header and is remembered, headers on one line at phone width), sites in CMD+K (listed at once, filtered with names that start with the query first, a group\'s name matching its sites, / for pages only, Enter opens the first), a dash for Time / session and Bounce rate under a page filter, logged-in goal for an unseen event (dimmed tile, target bar), tabs pattern, dialog focus trap, status announcements, the tracking script\'s puls.page() (queued, the current URL once, a path or a full URL through data-query and the id rule, another site ignored; engaged time sent when hidden and before the next pageview, once per total, nothing under a second, two minutes at most after the last input, a playing video as input), a white-labelled install\'s name in a shared link\'s tab, a post\'s time on a 12-hour install, a shared page\'s tracking script from another Puls, Reduce Motion (no animation repeats forever, no smooth scroll), imported history (its days under their note, whose label stays at the chart\'s edge while scrolling, bounce rate, time, goals and the cards of kinds it lacks saying which days they count, a goal\'s target over Puls\'s own days and a dash for a period without them, an imported day without hours saying so, no trend arrows against imported days and Compare naming their tool). No JS errors.');
   }
 }
 

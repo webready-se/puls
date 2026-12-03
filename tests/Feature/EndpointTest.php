@@ -3134,14 +3134,50 @@ test('api says which days are imported history, counts them in the totals, and t
     $db->prepare('INSERT INTO imports (site, source, first_day, last_day, kinds, imported_at) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, 'Google Analytics', $first, $last, 'day,path', date('Y-m-d H:i:s')]);
 
     $data = json_decode(http('GET', "/?api&days=30&share={$token}")['body'], true);
-    expect($data['imported'])->toBe(['sources' => ['Google Analytics'], 'from' => $first, 'to' => $last, 'kinds' => ['day', 'path'], 'shown' => true])
+    // since: the first of Puls's own days after the import, for the dashboard's "Counted since"
+    expect($data['imported'])->toBe(['sources' => ['Google Analytics'], 'from' => $first, 'to' => $last, 'kinds' => ['day', 'path'], 'shown' => true, 'since' => date('Y-m-d', strtotime('-9 days'))])
+        ->and($data['previousImported'])->toBeNull()
         ->and($data['totals'])->toBe(['views' => 41, 'visitors' => 31])
         ->and($data['bounceRate'])->toEqual(100);
 
     $filtered = json_decode(http('GET', "/?api&days=30&channel=Direct&share={$token}")['body'], true);
     expect($filtered['imported']['shown'])->toBeFalse();
 
+    // 7 days: Puls's own, beside a previous period that holds the imported day, which the trends must not measure against
+    $week = json_decode(http('GET', "/?api&days=7&share={$token}")['body'], true);
+    expect($week['imported'])->toBeNull()
+        ->and($week['previousImported']['to'])->toBe($last);
+
     $report = http('GET', "/?api&days=30&format=md&share={$token}")['body'];
-    expect($report)->toContain('are imported from Google Analytics, which counted them its own way')
+    expect($report)->toContain('are imported from Google Analytics, which counted them its own way: views, visitors and pages. Bounce rate, entry and exit pages, time per visitor, goals, sources, channels, campaigns, countries, browsers, devices, languages and hours count only the days Puls measured itself.')
         ->and(json_decode(http('GET', "/?api&days=7&share={$token}")['body'], true)['imported'])->toBeNull();
+});
+
+test('a goal counts the days Puls measured itself when the period holds imported history', function () {
+    $site = 'imported-goal-' . uniqid();
+    $token = createTestShareToken($site);
+    $db = getTestDb();
+    $lastImported = date('Y-m-d', strtotime('-10 days'));
+    // Puls's own days: two visitors two days ago, one of them signed up
+    $insert = $db->prepare('INSERT INTO pageviews (created_at, site, path, visitor_hash) VALUES (?, ?, ?, ?)');
+    $insert->execute([date('Y-m-d 12:00:00', strtotime('-2 days')), $site, '/', 'a']);
+    $insert->execute([date('Y-m-d 12:00:00', strtotime('-2 days')), $site, '/', 'b']);
+    $insert->execute([date('Y-m-d 12:01:00', strtotime('-2 days')), $site, '/signup', 'b']);
+    // Imported before them: 30 visitors who never reach a goal, as no import carries conversions
+    $db->prepare('INSERT INTO imported (site, date, kind, key, views, visitors) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, $lastImported, 'day', '', 40, 30]);
+    $db->prepare('INSERT INTO imports (site, source, first_day, last_day, kinds, imported_at) VALUES (?, ?, ?, ?, ?, ?)')->execute([$site, 'Google Analytics', date('Y-m-d', strtotime('-20 days')), $lastImported, 'day', date('Y-m-d H:i:s')]);
+    $db->prepare('INSERT INTO goals (site, path, label, type, created_at) VALUES (?, ?, ?, ?, ?)')->execute([$site, '/signup', '', 'page', date('Y-m-d H:i:s')]);
+
+    // 30 days: 1 of Puls's 2 visitors, not of 32, over the 10 days since the import
+    $goal = json_decode(http('GET', "/?api&days=30&share={$token}")['body'], true)['goals'][0];
+    expect($goal['conversions'])->toBe(1)
+        ->and($goal['rate'])->toEqual(50)
+        ->and($goal['series'])->toHaveCount(10)
+        ->and($goal['previousConversions'])->toBe(0);
+
+    // 7 days: the period is Puls's own, the previous one holds imported days, so no change is told
+    $week = json_decode(http('GET', "/?api&days=7&share={$token}")['body'], true)['goals'][0];
+    expect($week['rate'])->toEqual(50)
+        ->and($week['series'])->toHaveCount(7)
+        ->and($week['previousConversions'])->toBeNull();
 });

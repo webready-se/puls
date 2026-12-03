@@ -1242,6 +1242,8 @@ function summary_figures(PDO $db, array $sites, string $since, string $end, stri
         'previousPageviews' => $days($prevSince, $since),
         'totals' => ['views' => $day['views'], 'visitors' => $day['visitors']],
         'previousTotals' => ['views' => $prevDay['views'], 'visitors' => $prevDay['visitors']],
+        // The visitors of Puls's own days, without imported history: what a goal's rate is a share of
+        'ownVisitors' => $day['measured'],
         'pages' => array_map(fn ($k, $r) => ['path' => (string) $k, 'views' => $r['views'], 'visitors' => $r['visitors']], array_keys(array_slice($pages, 0, $limits['pages'], true)), array_slice($pages, 0, $limits['pages'], true)),
         'pagesTotal' => count($pages),
         'referrers' => array_map(fn ($k, $r) => ['source' => (string) $k, 'visitors' => $r['visitors']], array_keys(array_slice($referrers, 0, $limits['referrers'], true)), array_slice($referrers, 0, $limits['referrers'], true)),
@@ -1761,8 +1763,13 @@ function get_api_data(array $config, array $user): string
     }
     // The part of the period that is imported history, and whether these figures hold it: under a
     // page, channel or language filter they come from the rows, which imported days have none of
-    $imported = imported_span($db, $site ? [$site] : (!empty($allowedSites) ? $allowedSites : null), $since, $until ?: date('Y-m-d', strtotime('+1 day')));
+    $importScope = $site ? [$site] : (!empty($allowedSites) ? $allowedSites : null);
+    $imported = imported_span($db, $importScope, $since, $until ?: date('Y-m-d', strtotime('+1 day')));
     if ($imported) $imported['shown'] = (bool) $fig;
+    // The same for the previous period, which the trends and Compare measure against: a previous
+    // period of another tool's days beside Puls's own compares two ways of counting. Only when the
+    // figures hold imported days (no filter)
+    $previousImported = $fig ? imported_span($db, $importScope, $prevSince, $since) : null;
 
     if ($fig) {
         $byDay = $fig['byDay'];
@@ -2417,6 +2424,16 @@ function get_api_data(array $config, array $user): string
         $stmt->execute([$cardSite]);
         $goalRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $totalVisitors = (int) ($totals['visitors'] ?? 0);
+        // A goal counts Puls's own days, since no import carries conversions: with imported history
+        // in the period, its rate is a share of Puls's own visitors and its series starts the day
+        // after the import, so the sparkline and a target count the same days. A previous period
+        // with imported days tells no change, as its conversions would come from fewer days
+        $ownFrom = $since;
+        if ($imported && $imported['shown']) {
+            $ownFrom = date('Y-m-d', strtotime($imported['to'] . ' +1 day'));
+            $totalVisitors = (int) $fig['ownVisitors'];
+        }
+        $previousHasImport = $goalRows && imported_span($db, [$cardSite], $prevSince, $since) !== null;
         foreach ($goalRows as $g) {
             // A goal is a page path or an event name; both count distinct visitors who reached it,
             // per day over this and the previous period. Visitor hashes change every day, so no
@@ -2431,7 +2448,8 @@ function get_api_data(array $config, array $user): string
             }
             $series = [];
             for ($i = 0; $i < $days; $i++) {
-                $series[] = $perDay[date('Y-m-d', strtotime("+{$i} days", strtotime($since)))] ?? 0;
+                $date = date('Y-m-d', strtotime("+{$i} days", strtotime($since)));
+                if ($date >= $ownFrom) $series[] = $perDay[$date] ?? 0;
             }
             $conversions = array_sum($series);
             $rate = $totalVisitors > 0 ? round(100 * $conversions / $totalVisitors, 1) : 0;
@@ -2441,13 +2459,17 @@ function get_api_data(array $config, array $user): string
                 'type' => $g['type'] ?: 'page',
                 'conversions' => $conversions,
                 'rate' => $rate,
-                'previousConversions' => array_sum(array_filter($perDay, fn ($date) => $date < $since, ARRAY_FILTER_USE_KEY)),
+                'previousConversions' => $previousHasImport ? null : array_sum(array_filter($perDay, fn ($date) => $date < $since, ARRAY_FILTER_USE_KEY)),
                 'series' => $series,
                 'target' => $g['target'] !== null ? (int) $g['target'] : null,
                 'targetPeriod' => $g['target_period'],
             ];
         }
     }
+
+    // The first day of Puls's own after the imported ones, for the dashboard's "Counted since": only
+    // when the view is one site, since on several another site's own days can lie before it
+    if ($imported) $imported['since'] = $cardSite ? date('Y-m-d', strtotime($imported['to'] . ' +1 day')) : null;
 
     // Saved breakdowns of the site on screen (see $cardSite above)
     $breakdowns = [];
@@ -2496,6 +2518,7 @@ function get_api_data(array $config, array $user): string
         // Days of the period imported from another tool (php puls import), or null: they hold views
         // and visitors, not bounce rate or time, and shown is false under a filter, which leaves them out
         'imported'  => $imported,
+        'previousImported' => $previousImported,
         ...(isset($user['scope']) ? ['scope' => $user['scope']] : []),
         ...(array_key_exists('tokenExpires', $user) ? ['tokenExpires' => $user['tokenExpires']] : []),
         'live'      => (int)$live,
@@ -2646,9 +2669,15 @@ function report_markdown(array $d): string
     if ($d['channel']) $md .= 'Only visitors from the channel ' . md_code($d['channel']) . ".\n\n";
     if ($d['language']) $md .= 'Only visitors with the language ' . md_code($d['language']) . ".\n\n";
     if (!empty($d['imported'])) {
-        // A tool's name is typed by whoever ran the import
+        // What the import carried (an export of another tool may hold only some kinds), and what
+        // counts only Puls's own days: the rest, and what no import holds. A tool's name is typed
+        // by whoever ran the import
+        $names = ['path' => 'pages', 'referrer' => 'sources', 'channel' => 'channels', 'utm' => 'campaigns', 'country' => 'countries', 'browser' => 'browsers', 'device' => 'devices', 'language' => 'languages', 'hour' => 'hours'];
+        $carried = array_values(array_intersect_key($names, array_flip($d['imported']['kinds'])));
+        $own = array_merge(['bounce rate', 'entry and exit pages', 'time per visitor', 'goals'], array_values(array_diff_key($names, array_flip($d['imported']['kinds']))));
+        $list = fn (array $items) => count($items) > 1 ? implode(', ', array_slice($items, 0, -1)) . ' and ' . end($items) : implode('', $items);
         $md .= 'The days from ' . md_day($d['imported']['from']) . ' to ' . md_day($d['imported']['to']) . ' are imported from ' . implode(', ', array_map('md_text', $d['imported']['sources']))
-            . ', which counted them its own way: views, visitors, pages, sources, channels, countries, browsers, devices, languages and hours. Bounce rate, entry and exit pages and time per visitor count only the days Puls measured itself'
+            . ', which counted them its own way: ' . $list(array_merge(['views', 'visitors'], $carried)) . '. ' . ucfirst($list($own)) . ' count only the days Puls measured itself'
             . ($d['imported']['shown'] ? '' : ', and under this filter the imported days are left out') . ".\n\n";
     }
     if (!empty($d['tokenExpires'])) {

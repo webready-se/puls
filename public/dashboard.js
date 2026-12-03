@@ -713,10 +713,11 @@
     var totalVisitors = +d.totals.visitors;
     var pagesPerVisitor = totalVisitors > 0 ? (totalViews / totalVisitors).toFixed(1) : '–';
 
-    // Trend comparison
+    // Trend comparison. Not against a previous period of imported days while this one holds Puls's
+    // own: that compares two tools that count differently, not two periods
     var prev = d.previousTotals;
     var viewsTrend = null, visitorsTrend = null, ppvTrend = null;
-    if (prev && +prev.views > 0) {
+    if (prev && +prev.views > 0 && !(d.previousImported && hasOwnDays(d))) {
       viewsTrend = Math.round(((totalViews - +prev.views) / +prev.views) * 100);
       visitorsTrend = Math.round(((totalVisitors - +prev.visitors) / +prev.visitors) * 100);
       var prevPpv = +prev.visitors > 0 ? (+prev.views / +prev.visitors) : 0;
@@ -758,6 +759,11 @@
         '<span class="path-filter-path">' + esc(channelName) + '</span>' +
         '<button class="path-filter-clear" data-action="filter-channel" data-channel="">Clear filter</button>' +
       '</div>');
+    }
+
+    // A filter reads the stored visits, which imported days have none of
+    if (d.imported && !d.imported.shown) {
+      html += island('filter-imported', '<p class="filter-note">The filter leaves out the days from ' + esc(importedSource(d.imported)) + ', which hold no single visits to filter.</p>');
     }
 
     // The numbers and the chart first, then the summary row, goals, pages and sources; saved
@@ -1165,6 +1171,11 @@
       '<div class="goal-grid-title" data-island="goals-title"><span class="card-title">Goals</span></div>';
     goals.forEach(function(g) {
       var isEvent = g.type === 'event', empty = !g.conversions;
+      // With imported history in the period, a goal counts Puls's own days, which its series holds:
+      // said on the tile, so a few days' count is not read as the whole period's, and a period of
+      // imported days alone shows a dash, not a 0 that reads as nobody converting
+      var ownDays = (g.series || []).length, none = !!ownNone;
+      var counts = ownSince ? (ownDays === 1 ? 'On ' : 'In the ' + ownDays + ' days since ') + formatDateLabel(ownSince) : '';
       var trend = '';
       if (g.previousConversions > 0) {
         var pct = Math.round((g.conversions - g.previousConversions) / g.previousConversions * 100);
@@ -1177,10 +1188,12 @@
           '<button class="goal-remove" data-action="remove-goal" data-path="' + esc(g.path) + '" title="Remove goal" aria-label="Remove goal">&times;</button>' +
         '</div>' +
         '<div class="goal-tile-body">' +
-          '<div><div class="goal-value">' + num(g.conversions) + '</div>' +
-          '<div class="goal-meta">' + (empty ? 'No hits in this period' : g.rate + '% of visitors') + trend + '</div></div>' +
+          '<div><div class="goal-value">' + (none ? '–' : num(g.conversions)) + '</div>' +
+          '<div class="goal-meta">' + (none ? esc(ownNone) : (empty ? 'No hits in this period' : g.rate + '% of visitors') + trend) + '</div></div>' +
           (empty ? '' : sparkline(g.series || [])) +
         '</div>' +
+        // Under the figures, so the sparkline keeps its place beside them
+        (counts ? '<div class="goal-note">' + esc(counts) + '</div>' : '') +
         renderGoalTarget(g, site) +
       '</div>';
     });
@@ -1208,12 +1221,16 @@
       '</form>';
     }
     if (!g.target) return site ? '<button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '">Set target</button>' : '';
-    var goal = Math.max(1, Math.round(g.target * currentDays / TARGET_DAYS[g.targetPeriod]));
+    var change = '<button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '" title="Change the target">' + num(g.target) + ' per ' + g.targetPeriod + '</button>';
+    // With imported history in the period, the target covers the days the goal counts: Puls's own,
+    // which its series holds. A period of imported days alone has none to measure against
+    var days = ownOnly.goal ? (g.series || []).length : currentDays;
+    if (!days) return '<div class="goal-target">Target ' + change + '</div>';
+    var goal = Math.max(1, Math.round(g.target * days / TARGET_DAYS[g.targetPeriod]));
     var reached = g.conversions >= goal;
     return '<div class="goal-meter' + (reached ? ' reached' : '') + '" role="progressbar" aria-label="Target" aria-valuemin="0" aria-valuemax="' + goal + '" aria-valuenow="' + Math.min(g.conversions, goal) + '">' +
         '<div class="goal-meter-fill" data-w="' + Math.min(100, g.conversions / goal * 100) + '"></div></div>' +
-      '<div class="goal-target">' + num(g.conversions) + ' / ' + num(goal) + (reached ? ' · reached' : '') +
-        ' <button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '" title="Change the target">' + num(g.target) + ' per ' + g.targetPeriod + '</button></div>';
+      '<div class="goal-target">' + num(g.conversions) + ' / ' + num(goal) + (reached ? ' · reached' : '') + ' ' + change + '</div>';
   }
 
   window.editGoalTarget = function(key) {
@@ -1367,10 +1384,7 @@
   function renderStats(d, views, visitors, pagesPerVisitor, viewsTrend, visitorsTrend, ppvTrend, bounceTrend, sessionTrend) {
     // Imported days carry views and visitors, not bounce rate or time: those two say which days
     // they count, or that the period has none of Puls's own
-    var own = null;
-    if (d.imported && d.imported.shown) {
-      own = d.bounceRate === null ? 'Not in imported days' : 'Counted since ' + formatDateLabel(dayAfter(d.imported.to));
-    }
+    var own = d.imported && d.imported.shown ? importedNote(d) : null;
     return '<div class="stats">' +
       statCard('Pageviews', num(views), icons.eye, viewsTrend) +
       statCard('Unique visitors', num(visitors), icons.users, visitorsTrend) +
@@ -1385,15 +1399,52 @@
   // the import did not carry (an export of another tool can hold fewer), and entry and exit pages,
   // which no import carries. kind -> the line the card shows
   var ownOnly = {};
+  // For goal tiles, which say on each tile how many days they count: the first of Puls's own, and
+  // the note for a period without any
+  var ownSince = null, ownNone = '';
   function setOwnOnly(d) {
     ownOnly = {};
+    ownSince = null;
+    ownNone = '';
     if (!d.imported || !d.imported.shown) return;
-    var note = d.bounceRate === null ? 'Not in imported days' : 'Counted since ' + formatDateLabel(dayAfter(d.imported.to));
-    ['hour', 'path', 'entry', 'exit', 'referrer', 'utm', 'channel', 'browser', 'device', 'country', 'language'].forEach(function(kind) {
+    var note = importedNote(d);
+    // No import carries goals, events or outbound clicks: they count Puls's own days, as the API does
+    ['hour', 'path', 'entry', 'exit', 'referrer', 'utm', 'channel', 'browser', 'device', 'country', 'language', 'goal', 'event', 'outbound'].forEach(function(kind) {
       if ((d.imported.kinds || []).indexOf(kind) < 0) ownOnly[kind] = note;
     });
+    if (hasOwnDays(d) && d.imported.since) ownSince = d.imported.since;
+    else ownNone = 'Not in ' + importedHistory(d.imported);
   }
   function ownOnlyNote(kind) { return ownOnly[kind] ? '<p class="panel-note">' + esc(ownOnly[kind]) + '</p>' : ''; }
+
+  // The tool imported history came from, as its import named it, for the notes that say which days a
+  // figure counts: "Google Analytics", or "the imported history" for several tools
+  function importedSource(imported) {
+    var sources = (imported && imported.sources) || [];
+    return sources.length === 1 ? sources[0] : 'imported history';
+  }
+  function importedHistory(imported) {
+    var sources = (imported && imported.sources) || [];
+    return sources.length === 1 ? 'the ' + sources[0] + ' history' : 'the imported history';
+  }
+  // Whether the period holds days Puls counted itself: its last day lies after the imported ones
+  function hasOwnDays(d) {
+    var last = d.pageviews && d.pageviews.length ? d.pageviews[d.pageviews.length - 1].date : '';
+    return !d.imported || d.imported.to < last;
+  }
+  // The line under a figure that counts Puls's own days only: since when, for one site; that it
+  // leaves the imported days out, on several sites, where another site's own days lie before them;
+  // or that the history has none of it. The day with its year when the period starts in another
+  function importedNote(d) {
+    if (!hasOwnDays(d)) return 'Not in ' + importedHistory(d.imported);
+    if (!d.imported.since) return 'Leaves out the ' + importedSource(d.imported) + ' days';
+    return 'Counted since ' + sinceLabel(d, d.imported.since);
+  }
+  function sinceLabel(d, since) {
+    var first = d.pageviews && d.pageviews.length ? d.pageviews[0].date : since;
+    var dt = new Date(since + 'T00:00:00');
+    return dt.toLocaleDateString('en-US', first.slice(0, 4) === since.slice(0, 4) ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+  }
 
   // The day after a YYYY-MM-DD day, as one
   function dayAfter(dateStr) {
@@ -1445,8 +1496,6 @@
           '<div class="card-tab' + (chartMode === 'visitors' ? ' active' : '') + '" data-chart="visitors" data-action="chart-mode">Visitors</div>' +
         '</div>' +
         '<span class="card-subtitle">' + esc(siteName) + ' – ' + periodLabel() +
-          // A filter reads the stored visits, and imported days have none
-          (d.imported && !d.imported.shown ? ' · imported days not shown with a filter' : '') +
           (hasCompare ? '<button class="chart-compare-toggle' + (compareMode ? ' active' : '') + '" data-action="toggle-compare">Compare</button>' : '') +
           // Only when the period has a post, so a site without posts sees nothing new. Its dot says what the chart's dots are
           (d.posts && d.posts.length ? '<button class="chart-compare-toggle posts-toggle' + (postsMode ? ' active' : '') + '" aria-pressed="' + postsMode + '" data-action="toggle-posts"><span class="post-dot" aria-hidden="true"></span>Posts</button>' : '') +
@@ -1456,7 +1505,7 @@
       (noteSite() ? renderNoteForm() : '') +
       (compareMode && hasCompare ? '<div class="chart-legend chart-legend-top">' +
         '<div class="chart-legend-item"><span class="chart-legend-dot current"></span>Current period</div>' +
-        '<div class="chart-legend-item"><span class="chart-legend-dot prev"></span>Previous period</div>' +
+        '<div class="chart-legend-item"><span class="chart-legend-dot prev"></span>Previous period' + previousSource(d) + '</div>' +
       '</div>' : '') +
       '<div class="chart-frame"><div class="chart-scroll' + (compareMode && hasCompare ? ' compare' : '') + (marksFor(d, d.pageviews.map(function(p) { return p.date; })).stacked ? ' stacked-marks' : '') + '"><div class="chart">' + buildBars(d.pageviews, d.previousPageviews) + '</div></div>' + monthPin(d.pageviews) + notePin() + '</div>' +
     '</div>';
@@ -1475,6 +1524,14 @@
     var first = series.length ? monthName(series[0].date) : '';
     return '<span class="chart-pin" aria-hidden="true" data-first="' + esc(first) + '">' + esc(first) + '</span>';
   }
+  // What Compare's previous period holds when it is imported history, in whole or in part
+  function previousSource(d) {
+    var p = d.previousImported, rows = d.previousPageviews || [];
+    if (!p || !rows.length) return '';
+    var whole = p.from <= rows[0].date && p.to >= rows[rows.length - 1].date;
+    return ', ' + (whole ? '' : 'partly ') + 'from ' + esc(importedSource(p));
+  }
+
   // A range note's label sits on its first day, and the chart opens on the latest: while the note's
   // band reaches the chart's left edge and its own label is scrolled out, a copy stays there, as
   // the month does at the foot
@@ -1759,13 +1816,16 @@
     posts.forEach(function(p) { postHours[+p.time.slice(0, 2)] = true; });
     // A day of imported history: its pageviews per hour when the import carried them, never its
     // visitors per hour, which no import holds
-    var missing = data && data.imported && (!data.imported.hours ? 'The imported history has no hours for this day.' :
-      key === 'visitors' ? 'The imported history has pageviews by hour, not visitors.' : '');
+    var history = importedHistory(lastData && lastData.imported);
+    var sources = (lastData && lastData.imported && lastData.imported.sources) || [];
+    var fromTool = sources.length === 1 ? 'From ' + sources[0] : 'Imported';
+    var missing = data && data.imported && (!data.imported.hours ? history.charAt(0).toUpperCase() + history.slice(1) + ' has no hours for this day.' :
+      key === 'visitors' ? history.charAt(0).toUpperCase() + history.slice(1) + ' has pageviews by hour, not visitors.' : '');
     if (missing) {
-      sub = 'Imported';
+      sub = esc(fromTool);
       body = '<p class="hours-missing muted">' + esc(missing) + '</p>' + hourPosts(posts);
     } else if (data) {
-      if (data.imported) sub = 'Imported' + zoneNote();
+      if (data.imported) sub = esc(fromTool) + zoneNote();
       // Today's hours still to come have no bar
       var last = data.date === data.today ? data.hourNow : 23;
       var max = Math.max.apply(null, data.hours.map(function(r) { return r[key]; }).concat([1]));
@@ -2069,10 +2129,12 @@
         showAllBtn(utmTotal, 'utm', 'UTM campaigns') +
       '</div>' +
       '<div class="tab-panel" data-panel="events" hidden>' +
+        ownOnlyNote('event') +
         renderEventsContent((events || []).slice(0, 10)) +
         showAllBtn(eventsTotal, 'events', 'Custom events') +
       '</div>' +
       '<div class="tab-panel" data-panel="outbound" hidden>' +
+        ownOnlyNote('outbound') +
         renderOutboundContent(outbound) +
         showAllBtn(outboundTotal, 'outbound', 'Outbound links') +
       '</div>' +
