@@ -27,7 +27,7 @@
  *   php puls posts:add --json                      Add a post, as JSON on stdin, to show on its day
  *   php puls posts:list [<site>] [--days=30]       List the latest posts
  *   php puls posts:remove [<id>] [--yes]           Remove a post
- *   php puls import <file>... --site=<site> [--source=<tool>] [--dry-run]  Import history from the tool used before (GA4 exports, - for stdin)
+ *   php puls import <file>... --site=<site> [--source=<tool>] [--dry-run] [--new]  Import history from the tool used before (GA4 exports, - for stdin)
  *   php puls import:remove [<site>] [--yes]        Take a site's imported history out
  *   php puls backup [<dir>] [--keep=7]             A checked, compressed copy of the database
  */
@@ -67,7 +67,7 @@ const COMMAND_OPTIONS = [
     'posts:add'     => ['--json'],
     'posts:list'    => ['--days=30'],
     'posts:remove'  => ['--yes'],
-    'import'        => ['--site=...', '--source=...', '--dry-run'],
+    'import'        => ['--site=...', '--source=...', '--dry-run', '--new'],
     'import:remove' => ['--yes'],
     'backup'        => ['--keep=7'],
 ];
@@ -86,12 +86,17 @@ const GA_REPORTS = [
     'referrer' => ['session source', 'källa i session'],
 ];
 const GA_REPORT_NAMES = ['path' => 'Pages and screens', 'visitors' => 'User acquisition', 'channel' => 'Traffic acquisition', 'referrer' => 'Traffic acquisition by Session source'];
+const GA_REPORT_PLACES = ['path' => 'Engagement > Pages and screens', 'visitors' => 'Acquisition > User acquisition', 'channel' => 'Acquisition > Traffic acquisition', 'referrer' => 'Acquisition > Traffic acquisition'];
+// What GA4 opens Pages and screens on, and the neighbour of Session source in its drop-down: told
+// apart, since a pick in the report is all it takes
+const GA_PAGE_TITLES = ['page title and screen class', 'page title and screen name', 'sidrubrik och skärmklass', 'sidrubrik och skärmnamn'];
+const GA_SOURCE_MEDIUM = ['session source / medium', 'källa/medium för session', 'källa / medium för session'];
 const GA_DATE = ['date', 'datum'];
 const GA_METRICS = ['views' => ['views', 'visningar'], 'total' => ['total users', 'totalt antal användare'], 'active' => ['active users', 'aktiva användare'], 'sessions' => ['sessions', 'sessioner']];
 // The metrics each report gives, the first of each list the export has
 const GA_NEEDS = ['path' => [['views'], ['total', 'active']], 'visitors' => [['total']], 'channel' => [['sessions']], 'referrer' => [['sessions']]];
 // GA4's default channel groups as Puls's, in English whatever the language of GA's interface (the
-// same as tools/ga4-map.php): Puls's Social is the big networks, so video and shopping are Referral,
+// same as tools/ga4-export.php): Puls's Social is the big networks, so video and shopping are Referral,
 // and the rest GA4 names is paid
 const GA_CHANNELS = [
     'Direct' => 'Direct', 'Organic Search' => 'Organic search', 'Referral' => 'Referral', 'Organic Social' => 'Social',
@@ -599,6 +604,17 @@ function sitesRename(array $config, array $argv): void
         echo "Site '{$newName}' already exists. Cannot rename to an existing site.\n";
         echo "  To move '{$oldName}' into it, add --merge: its visits, settings and share links then belong to '{$newName}'.\n";
         exit(1);
+    }
+
+    // Two imported histories cannot be one: each is a site's days before its first visit, and their
+    // rows would collide. Stopped before anything changes, with what to do
+    if ($merging && $db->query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'imports'")->fetchColumn()) {
+        $stmt = $db->prepare('SELECT COUNT(*) FROM imports WHERE site IN (?, ?)');
+        $stmt->execute([$oldName, $newName]);
+        if ((int) $stmt->fetchColumn() === 2) {
+            echo "Both {$oldName} and {$newName} have imported history. Take one out first: php puls import:remove <site>.\n";
+            exit(1);
+        }
     }
 
     // The site name is part of the visitor hash, so a visitor seen under both names on a day counts twice
@@ -2159,6 +2175,12 @@ function importDb(string $dbPath): PDO
     return $db;
 }
 
+/** A value read from a file, quoted as it was written, for a message (no escaped slashes) */
+function importQuote(string $value): string
+{
+    return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+}
+
 /**
  * One imported row's key as Puls stores it, null for a row Puls keeps none of (no country, no
  * source), or an InvalidArgumentException saying why not. A path as the tracker sends it: no query
@@ -2171,11 +2193,11 @@ function importKey(string $kind, string $key): ?string
         case 'day':
             return '';
         case 'hour':
-            if (!preg_match('/^\d{1,2}$/', $key) || (int) $key > 23) throw new InvalidArgumentException('an hour is 0 to 23, not ' . json_encode($key));
+            if (!preg_match('/^\d{1,2}$/', $key) || (int) $key > 23) throw new InvalidArgumentException('an hour is 0 to 23, not ' . importQuote($key));
             return (string) (int) $key;
         case 'path':
             $path = preg_replace('#/+#', '/', preg_replace('/[?#].*$/s', '', $key));
-            if (!str_starts_with($path, '/')) throw new InvalidArgumentException('a path starts with /, not ' . json_encode($key, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            if (!str_starts_with($path, '/')) throw new InvalidArgumentException('a path starts with /, not ' . importQuote($key));
             return substr($path === '/' ? $path : rtrim($path, '/'), 0, 500);
         case 'referrer':
             return $key === '' ? null : mb_substr($key, 0, 255);
@@ -2186,14 +2208,14 @@ function importKey(string $kind, string $key): ?string
             if (!$valid) throw new InvalidArgumentException('utm is a JSON list of source, medium, campaign, term and content, as ["newsletter","email","spring",null,null]');
             return json_encode(array_map(fn ($v) => $v === null || trim($v) === '' ? null : mb_substr(trim($v), 0, 200), $values), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         case 'channel':
-            if (!in_array($key, IMPORT_CHANNELS, true)) throw new InvalidArgumentException('channel ' . json_encode($key) . ' is not one Puls has (' . implode(', ', IMPORT_CHANNELS) . ')');
+            if (!in_array($key, IMPORT_CHANNELS, true)) throw new InvalidArgumentException('channel ' . importQuote($key) . ' is not one Puls has (' . implode(', ', IMPORT_CHANNELS) . ')');
             return $key;
         case 'country':
             if ($key === '') return null;
-            if (!preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a country is a two-letter code, as SE, not ' . json_encode($key));
+            if (!preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a country is a two-letter code, as SE, not ' . importQuote($key));
             return strtoupper($key);
         case 'language':
-            if ($key !== '' && !preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a language is a two-letter code, as sv, or empty, not ' . json_encode($key));
+            if ($key !== '' && !preg_match('/^[A-Za-z]{2}$/', $key)) throw new InvalidArgumentException('a language is a two-letter code, as sv, or empty, not ' . importQuote($key));
             return strtolower($key);
         default: // browser, device
             return mb_substr($key, 0, 50);
@@ -2205,7 +2227,7 @@ function importCount(?string $cell, string $column): int
 {
     $cell = trim($cell ?? '');
     if ($cell === '') return 0;
-    if (!preg_match('/^\d{1,12}$/', $cell)) throw new InvalidArgumentException("{$column} is a whole number, not " . json_encode($cell));
+    if (!preg_match('/^\d{1,12}$/', $cell)) throw new InvalidArgumentException("{$column} is a whole number, not " . importQuote($cell));
     return (int) $cell;
 }
 
@@ -2288,24 +2310,33 @@ function importDocuments(array $files): array
         }
         $parts[] = $current;
         $parts = array_values(array_filter($parts, fn ($lines) => array_filter($lines, fn ($l) => trim($l) !== '')));
-        foreach ($parts as $i => $lines) $docs[] = [count($parts) > 1 ? "{$label}, export " . ($i + 1) : $label, $lines];
+        // Several in one stream are told apart by the report's title, its first line after the dashes
+        foreach ($parts as $i => $lines) {
+            $title = array_values(array_filter($lines, fn ($l) => preg_match('/^#\s*[^\s-]/u', $l)))[0] ?? '';
+            $title = trim(explode(':', ltrim($title, "# \t"))[0]);
+            $docs[] = [count($parts) > 1 ? ($title !== '' ? "{$label} ({$title})" : "{$label}, export " . ($i + 1)) : $label, $lines];
+        }
     }
     return $docs;
 }
 
 /**
- * One of GA4's report exports as [kind, rows, period]: rows as [first column, date, metric...]. An
- * InvalidArgumentException says what a person can do when it is not a report this reads, or lacks Date
+ * One of GA4's report exports as [kind, rows, period, property]: rows as [first column, date,
+ * metric..., line], the line in the export counted from its first. An InvalidArgumentException says
+ * what a person can do when it is not a report this reads, or lacks Date
  */
 function gaExport(string $label, array $lines): array
 {
     $period = [];
+    $property = '';
     $header = null;
     $rows = [];
-    foreach ($lines as $line) {
+    foreach ($lines as $n => $line) {
         if (str_starts_with($line, '#')) {
             // # Start date: 20230601, # Startdatum: 20230601
             if (preg_match('/:\s*(\d{4})(\d{2})(\d{2})\s*$/', $line, $m)) $period[] = "{$m[1]}-{$m[2]}-{$m[3]}";
+            // # Property: shop.example - GA4, # Egendom: shop.example - GA4
+            elseif (preg_match('/^#\s*(property|egendom):\s*(.+?)\s*$/iu', $line, $m)) $property = $m[2];
             continue;
         }
         if (trim($line) === '') {
@@ -2317,7 +2348,7 @@ function gaExport(string $label, array $lines): array
             $header = array_map(fn ($c) => mb_strtolower(trim($c)), $cells);
             continue;
         }
-        $rows[] = $cells;
+        $rows[] = [$cells, $n + 1, $line];
     }
     if (!$header) throw new InvalidArgumentException("{$label} has no table. Download the report again: Share this report > Download file > Download CSV");
     $dateAt = null;
@@ -2326,11 +2357,16 @@ function gaExport(string $label, array $lines): array
     }
     if ($dateAt === null) throw new InvalidArgumentException("{$label} has no Date column. In the report, add Date as secondary dimension (the + by the table's first column) and download it again");
     $firstAt = $dateAt === 0 ? 1 : 0;
+    $first = $header[$firstAt] ?? '';
+    // Pages and screens opens on page titles, and Session source / medium is the closest neighbour of
+    // Session source in the drop-down: both are a pick away from what Puls reads
+    if (in_array($first, GA_PAGE_TITLES, true)) throw new InvalidArgumentException("{$label} lists pages by their title. In Pages and screens, pick Page path and screen class in the drop-down on the table's first column, and download it again");
+    if (in_array($first, GA_SOURCE_MEDIUM, true)) throw new InvalidArgumentException("{$label} lists sources with their medium. In Traffic acquisition, pick Session source (not Session source / medium) in the drop-down on the table's first column, and download it again");
     $kind = null;
     foreach (GA_REPORTS as $k => $names) {
-        if (in_array($header[$firstAt] ?? '', $names, true)) $kind = $k;
+        if (in_array($first, $names, true)) $kind = $k;
     }
-    if (!$kind) throw new InvalidArgumentException("{$label}: its first column, " . json_encode($header[$firstAt] ?? '', JSON_UNESCAPED_UNICODE) . ', is not one of the reports Puls reads (' . implode(', ', GA_REPORT_NAMES) . '). Exports in English or Swedish are read');
+    if (!$kind) throw new InvalidArgumentException("{$label}: its first column, " . importQuote($first) . ', is not one of the reports Puls reads (' . implode(', ', GA_REPORT_NAMES) . '). Exports in English or Swedish are read');
     $at = [];
     foreach (GA_NEEDS[$kind] as $options) {
         $found = null;
@@ -2343,12 +2379,12 @@ function gaExport(string $label, array $lines): array
         $at[] = $found;
     }
     $out = [];
-    foreach ($rows as $n => $cells) {
+    foreach ($rows as [$cells, $lineNumber, $line]) {
         $date = trim($cells[$dateAt] ?? '');
-        if (!preg_match('/^(\d{4})(\d{2})(\d{2})$/', $date, $m)) throw new InvalidArgumentException("{$label}, row " . ($n + 1) . ': the date is not written as 20240301');
-        $out[] = array_merge([$cells[$firstAt] ?? '', "{$m[1]}-{$m[2]}-{$m[3]}"], array_map(fn ($i) => (int) round((float) ($cells[$i] ?? 0)), $at));
+        if (!preg_match('/^(\d{4})(\d{2})(\d{2})$/', $date, $m)) throw new InvalidArgumentException("{$label}, line {$lineNumber}: the date is not written as 20240301, in " . importQuote(mb_strimwidth($line, 0, 60, '...')));
+        $out[] = array_merge([$cells[$firstAt] ?? '', "{$m[1]}-{$m[2]}-{$m[3]}"], array_map(fn ($i) => (int) round((float) ($cells[$i] ?? 0)), $at), [$lineNumber]);
     }
-    return [$kind, $out, $period];
+    return [$kind, $out, $period, $property];
 }
 
 /**
@@ -2356,16 +2392,33 @@ function gaExport(string $label, array $lines): array
  * what to tell about them. Per day: pageviews summed over the pages, visitors over User acquisition
  * (each user has one first channel, so that sum is the day's visitors). Channels and sources come in
  * sessions, scaled day by day to that day's visitors so each keeps its share. A page's visitors are
- * its active users, as the report shows them.
+ * its active users, as the report shows them. Without Pages and screens or User acquisition, which
+ * hold the days' totals, it stops: the chart would show days of 0
  */
 function gaImportRows(array $reports): array
 {
+    foreach (['path' => 'pageviews', 'visitors' => 'visitors'] as $kind => $what) {
+        if (!isset($reports[$kind])) throw new InvalidArgumentException(GA_REPORT_NAMES[$kind] . " is missing, which holds the {$what} of each day: download it too (" . GA_REPORT_PLACES[$kind] . ', with Date as secondary dimension)');
+    }
     $rows = $notes = [];
     $views = $visitors = [];
-    foreach ($reports['path'] ?? [] as [, $date, $v]) $views[$date] = ($views[$date] ?? 0) + $v;
-    foreach ($reports['visitors'] ?? [] as [, $date, $v]) $visitors[$date] = ($visitors[$date] ?? 0) + $v;
+    foreach ($reports['path'] as [, $date, $v]) $views[$date] = ($views[$date] ?? 0) + $v;
+    foreach ($reports['visitors'] as [, $date, $v]) $visitors[$date] = ($visitors[$date] ?? 0) + $v;
     foreach (array_keys($views + $visitors) as $date) $rows[] = ['GA4', $date, 'day', '', $views[$date] ?? 0, $visitors[$date] ?? 0];
-    foreach ($reports['path'] ?? [] as $n => [$path, $date, $v, $users]) $rows[] = [GA_REPORT_NAMES['path'] . ', row ' . ($n + 1), $date, 'path', $path, $v, $users];
+    // A row without a page path, (other) where GA4 joined its rarest pages or (not set), counts in the
+    // day's pageviews above but is no page
+    $noPath = [];
+    foreach ($reports['path'] as [$path, $date, $v, $users, $line]) {
+        if (!str_starts_with(trim($path), '/')) {
+            $noPath[trim($path)] = ($noPath[trim($path)] ?? 0) + 1;
+            continue;
+        }
+        $rows[] = [GA_REPORT_NAMES['path'] . ", line {$line}", $date, 'path', $path, $v, $users];
+    }
+    if ($noPath) {
+        $count = array_sum($noPath);
+        $notes[] = number_format($count) . ($count === 1 ? ' row' : ' rows') . ' of Pages and screens ' . ($count === 1 ? 'has' : 'have') . ' no page path (' . implode(', ', array_keys($noPath)) . '): ' . ($count === 1 ? 'its' : 'their') . " views count in the days' pageviews, not among the pages.";
+    }
     foreach (['channel' => fn ($v) => GA_CHANNELS[$v] ?? 'Paid', 'referrer' => fn ($v) => in_array($v, GA_NONE, true) ? null : (GA_ENGINES[strtolower($v)] ?? importSourceName($v))] as $kind => $name) {
         if (!isset($reports[$kind])) continue;
         $sessions = [];
@@ -2380,10 +2433,9 @@ function gaImportRows(array $reports): array
             [$date, $key] = explode("\t", $k, 2);
             if (round($v) > 0) $rows[] = [GA_REPORT_NAMES[$kind], $date, $kind, $key, 0, (int) round($v)];
         }
-        if (!isset($reports['visitors'])) $notes[] = GA_REPORT_NAMES[$kind] . ' counts sessions, as User acquisition is not there to scale them to visitors.';
     }
-    if (!isset($reports['path'])) $notes[] = 'Without Pages and screens, the history has no pageviews and no pages.';
-    if (!isset($reports['visitors'])) $notes[] = 'Without User acquisition, the history has no visitors per day, so its unique visitors show as 0.';
+    if (!isset($reports['channel'])) $notes[] = 'Without Traffic acquisition, the history has no channels.';
+    if (!isset($reports['referrer'])) $notes[] = 'Without Traffic acquisition with Session source as its first column, the history has no sources.';
     return [$rows, $notes];
 }
 
@@ -2402,29 +2454,33 @@ function importHistory(array $config, array $argv): void
     $site = null;
     $source = '';
     $dryRun = false;
+    $new = false;
     foreach (array_slice($argv, 2) as $arg) {
         if (str_starts_with($arg, '--site=')) $site = normalizeSiteName(trim(substr($arg, 7)));
+        elseif ($arg === '--new') $new = true;
         elseif (str_starts_with($arg, '--source=')) $source = trim(preg_replace('/[\s\x00-\x1f\x7f]+/u', ' ', substr($arg, 9)));
         elseif ($arg === '--dry-run') $dryRun = true;
         elseif ($arg === '-' || !str_starts_with($arg, '--')) $files[] = $arg;
     }
     $usage = <<<'USAGE'
-    Usage: php puls import <file>... --site=<site> [--source=<tool>] [--dry-run]
+    Usage: php puls import <file>... --site=<site> [--source=<tool>] [--dry-run] [--new]
 
     Imports a site's history from the tool it used before Puls, for the days before its first
     pageview. Reads Google Analytics 4's report exports as they are: in GA4, open each report, set
-    the period to all of it, add Date as secondary dimension (the + by the table's first column)
+    the same period on each, add Date as secondary dimension (the + by the table's first column)
     and download it (Share this report > Download file > Download CSV):
       Engagement > Pages and screens             pages, and pageviews per day
+        (with Page path and screen class first, not Page title)
       Acquisition > User acquisition             visitors per day
       Acquisition > Traffic acquisition          channels
       The same, with Session source first        sources
     "-" reads stdin, so the files can stay on your computer:
-      cat ~/Downloads/*.csv | ssh you@server 'php puls import - --site=example.com'
+      cat ~/Downloads/ga4/*.csv | ssh you@server 'cd /path/to/puls && php puls import - --site=example.com'
 
     Or Puls's own CSV, with the columns date, kind, key, views and visitors (one row per day,
     kind and key; php tools/ga4-export.php writes one from GA4's Data API). --source names the
     tool on the chart, "Google Analytics" for GA4's exports. A new import replaces the last.
+    --new imports into a site before its first visit (refused otherwise, to catch a misspelt name).
 
     USAGE;
     if (!$files || !$site) {
@@ -2434,17 +2490,31 @@ function importHistory(array $config, array $argv): void
 
     try {
         $docs = importDocuments($files);
-        $reports = $own = [];
+        if (!$docs) throw new InvalidArgumentException(in_array('-', $files, true) ? 'Nothing came on stdin' : 'Nothing to read in ' . implode(', ', $files));
+        $reports = $own = $periods = $properties = [];
         foreach ($docs as [$label, $lines]) {
             $first = array_values(array_filter($lines, fn ($l) => trim($l) !== ''))[0] ?? '';
             if (!str_starts_with($first, '#')) {
-                $own[] = [$label, $lines];
+                $own[] = [$label, $lines, $first];
                 continue;
             }
-            [$kind, $rows, $period] = gaExport($label, $lines);
+            [$kind, $rows, $period, $property] = gaExport($label, $lines);
             if (isset($reports[$kind])) throw new InvalidArgumentException(GA_REPORT_NAMES[$kind] . ' came twice: give each report once');
             $reports[$kind] = $rows;
-            echo 'Read ' . GA_REPORT_NAMES[$kind] . ': ' . number_format(count($rows)) . (count($rows) === 1 ? ' row' : ' rows') . ($period ? ', ' . implode(' to ', $period) : '') . ".\n";
+            if ($period) $periods[GA_REPORT_NAMES[$kind]] = implode(' to ', $period);
+            if ($property !== '') $properties[GA_REPORT_NAMES[$kind]] = $property;
+            echo 'Read ' . GA_REPORT_NAMES[$kind] . ($property !== '' ? ' (' . terminalSafe($property) . ')' : '') . ': ' . number_format(count($rows)) . (count($rows) === 1 ? ' row' : ' rows') . ($period ? ', ' . implode(' to ', $period) : '') . ".\n";
+        }
+        // GA4 goes back to its default period when the next report is opened, and a report of the
+        // last 28 days beside three of all the years would import years of days without pageviews
+        $list = fn (array $byReport, string $joint) => implode(', ', array_map(fn ($report, $value) => "{$report}{$joint}" . terminalSafe($value), array_keys($byReport), $byReport));
+        if (count(array_unique($periods)) > 1) throw new InvalidArgumentException('The reports cover different periods: ' . $list($periods, ' ') . '. GA4 goes back to its default period when the next report is opened: set the same period on each and download them again');
+        if (count(array_unique($properties)) > 1) throw new InvalidArgumentException('The reports come from different GA4 properties: ' . $list($properties, ' from '));
+        // Puls's own CSV names its tool; anything else that is not a GA4 export is most often a file
+        // that came along by mistake
+        if ($source === '' && $own) {
+            [$label, , $firstLine] = $own[0];
+            if (!preg_match('/\bdate\b.*\bkind\b/i', $firstLine)) throw new InvalidArgumentException("{$label} is not one of GA4's report exports, which start with \"# ---\". For Puls's own CSV, add --source=<tool>, as --source=Matomo");
         }
     } catch (InvalidArgumentException $e) {
         fwrite(STDERR, $e->getMessage() . ". Nothing was imported.\n");
@@ -2462,6 +2532,15 @@ function importHistory(array $config, array $argv): void
     $stmt = $db->prepare('SELECT substr(MIN(created_at), 1, 10) FROM pageviews WHERE site = ?');
     $stmt->execute([$site]);
     $firstOwn = $stmt->fetchColumn() ?: null;
+    // Refused unless --new, to catch a typo: a site Puls has not seen is most often a misspelt one,
+    // and its import would show on All sites under a name nobody tracks
+    if ($firstOwn === null && !$new) {
+        $closest = closestName($site, $db->query('SELECT DISTINCT site FROM pageviews')->fetchAll(PDO::FETCH_COLUMN));
+        fwrite(STDERR, 'No visits yet from ' . terminalSafe($site) . '.' . ($closest ? ' Did you mean ' . terminalSafe($closest) . '?' : '') . "\n");
+        fwrite(STDERR, "  Check the name: `php puls sites:list` shows the sites Puls has seen.\n");
+        fwrite(STDERR, "  Or add --new to import its history before its first visit.\n");
+        exit(1);
+    }
     // A source another tool writes without www. joins the name Puls already has for it, and back
     $knownSources = [];
     if (in_array('referrer', array_column($db->query('PRAGMA table_info(pageviews)')->fetchAll(PDO::FETCH_ASSOC), 'name'), true)) {
@@ -2477,10 +2556,11 @@ function importHistory(array $config, array $argv): void
     // /about) is one row
     $take = function (string $date, string $kind, string $key, string $views, string $visitors) use (&$rows, &$later, $firstOwn, $knownSources, $today) {
         $date = trim($date);
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || date('Y-m-d', strtotime($date)) !== $date) throw new InvalidArgumentException('the date is written as 2024-03-01, not ' . json_encode($date));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) throw new InvalidArgumentException('the date is written as 2024-03-01, not ' . importQuote($date));
+        if (date('Y-m-d', strtotime($date)) !== $date) throw new InvalidArgumentException("{$date} is not a date");
         if ($date > $today) throw new InvalidArgumentException("{$date} has not happened yet");
         $kind = trim($kind);
-        if (!in_array($kind, IMPORT_KINDS, true)) throw new InvalidArgumentException('kind ' . json_encode($kind) . ' is not one Puls imports (' . implode(', ', IMPORT_KINDS) . ')');
+        if (!in_array($kind, IMPORT_KINDS, true)) throw new InvalidArgumentException('kind ' . importQuote($kind) . ' is not one Puls imports (' . implode(', ', IMPORT_KINDS) . ')');
         $key = importKey($kind, $key);
         $views = importCount($views, 'views');
         $visitors = importCount($visitors, 'visitors');
@@ -2502,9 +2582,11 @@ function importHistory(array $config, array $argv): void
     try {
         foreach ($own as [$label, $lines]) {
             $header = str_getcsv(array_shift($lines) ?? '', ',', '"', '');
+            // A spreadsheet in some languages saves with semicolons
+            if (count($header) === 1 && str_contains((string) $header[0], ';')) throw new InvalidArgumentException((count($docs) === 1 ? 'The columns' : "{$label}: the columns") . ' are separated by semicolons, as a spreadsheet saves them in some languages: separate them with commas');
             $columns = array_flip(array_map(fn ($c) => strtolower(trim((string) $c)), $header));
             $missing = array_diff(['date', 'kind', 'key', 'views', 'visitors'], array_keys($columns));
-            if ($missing) throw new InvalidArgumentException(($docs === $own ? 'The first line' : "{$label}: the first line") . ' names the columns, and ' . implode(', ', $missing) . (count($missing) > 1 ? ' are' : ' is') . ' missing');
+            if ($missing) throw new InvalidArgumentException((count($docs) === 1 ? 'The first line' : "{$label}: the first line") . ' names the columns, and ' . implode(', ', $missing) . (count($missing) > 1 ? ' are' : ' is') . ' missing');
             foreach ($lines as $n => $line) {
                 if (trim($line) === '') continue;
                 $where = (count($docs) > 1 ? "{$label}, line " : 'Line ') . ($n + 2) . ': ';
@@ -2549,8 +2631,15 @@ function importHistory(array $config, array $argv): void
     $warning = $noTotals ? "\nNote: " . number_format($noTotals) . ($noTotals === 1 ? ' day has' : ' days have') . " rows but no day row, so the totals leave out its views and visitors." : '';
     foreach ($notes as $note) $warning .= "\nNote: {$note}";
 
+    // A new import replaces the last, which is said, so a second run is not taken for an addition
+    $stmt = $db->prepare('SELECT source, first_day, last_day, imported_at FROM imports WHERE site = ?');
+    $stmt->execute([$site]);
+    $previous = $stmt->fetch(PDO::FETCH_ASSOC);
+    $replaces = $previous ? terminalSafe($previous['source']) . ' history imported ' . substr($previous['imported_at'], 0, 10) . " ({$previous['first_day']} to {$previous['last_day']})." : '';
+
     if ($dryRun) {
         echo "Would import {$what} from " . terminalSafe($source) . ' into ' . terminalSafe($site) . '.' . $laterNote . $warning . "\n";
+        if ($replaces) echo "It would replace the {$replaces}\n";
         return;
     }
 
@@ -2592,7 +2681,10 @@ function importHistory(array $config, array $argv): void
     }
 
     echo "Imported {$what} from " . terminalSafe($source) . ' into ' . terminalSafe($site) . '.' . $laterNote . $warning . "\n";
-    echo "The chart marks them with a note. Bounce rate, entry and exit pages and time per visitor count only Puls's own days.\n";
+    if ($replaces) echo "Replaced the {$replaces}\n";
+    // A database the dashboard has not opened since an old version has no chart notes yet
+    echo ($hasNotes ? 'The chart marks them with a note. ' : "The chart has no note over them: open the dashboard once, so it updates the database, and import again for one. ")
+        . "Bounce rate, entry and exit pages, time per visitor and goals count only Puls's own days.\n";
 }
 
 /** php puls import:remove [<site>] [--yes]: takes a site's imported history out again, and its chart note */
@@ -2938,6 +3030,7 @@ function printHelp(): void
       php puls posts:remove [<id>] [--yes]     Remove a post deleted on the platform, or sent to the wrong site
       php puls import <file>... --site=<site>  Import history from the tool used before Puls, for the days
                 [--source=<tool>] [--dry-run]  before its first pageview: GA4's report exports or Puls's CSV,
+                [--new]
                                                - for stdin (php puls import shows how)
       php puls import:remove [<site>] [--yes]  Take a site's imported history out again
       php puls backup [<dir>] [--keep=7]       A checked, compressed copy of the database, in data/backups/
@@ -2955,7 +3048,7 @@ function printHelp(): void
       --site     The site an import belongs to.
       --source   The tool imported from, as the chart names it ("Google Analytics" for GA4's exports).
       --yes      Remove or revoke without asking first, for a script.
-      --new      Group a site before its first visit (sites:group).
+      --new      Group a site, or import its history, before its first visit (sites:group, import).
       --merge    Rename into a site that already has visits, joining the two (sites:rename).
 
     HELP;

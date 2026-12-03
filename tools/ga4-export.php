@@ -108,7 +108,8 @@ function http_post(string $url, array $headers, string $body): array
 /** An access token from the service account key (RFC 7523, Google's server-to-server OAuth) */
 function access_token(string $keyFile): string
 {
-    $key = is_readable($keyFile) ? json_decode((string) file_get_contents($keyFile), true) : null;
+    if (!is_readable($keyFile)) fail("Cannot read {$keyFile}: give the path to the JSON key you downloaded.");
+    $key = json_decode((string) file_get_contents($keyFile), true);
     if (($key['type'] ?? null) !== 'service_account' || empty($key['private_key']) || empty($key['client_email'])) {
         fail("{$keyFile} is not a service account key. In Google Cloud, open IAM > Service accounts, pick the account and add a JSON key under Keys.");
     }
