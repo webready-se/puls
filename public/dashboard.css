@@ -571,7 +571,7 @@ body {
 .chart-release, .chart-note { cursor: default; }
 .mark-tip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 :is(.chart-release, .chart-note):is(:hover, .open) + .mark-tip {
-  width: auto; height: auto; overflow: visible; clip: auto; top: 2px; left: 50%; transform: translateX(-50%); z-index: 20;
+  width: max-content; max-width: min(300px, 80vw); white-space: normal; height: auto; overflow: visible; clip: auto; top: 2px; left: 50%; transform: translateX(-50%); z-index: 20;
   background: var(--text); color: var(--bg); padding: 6px 12px; border-radius: 8px; font-size: 11px; line-height: 1.5; text-align: left;
   box-shadow: 0 4px 12px rgba(0,0,0,0.15);
 }
