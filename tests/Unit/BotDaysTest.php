@@ -1,5 +1,8 @@
 <?php
 
+// runCli() for the CLI test below, so the file runs on its own too
+require_once __DIR__ . '/../Support/helpers.php';
+
 function botDaysDb(): PDO
 {
     $dir = sys_get_temp_dir() . '/puls-bot-days-' . uniqid();
