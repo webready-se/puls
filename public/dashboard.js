@@ -1458,7 +1458,7 @@
         '<div class="chart-legend-item"><span class="chart-legend-dot current"></span>Current period</div>' +
         '<div class="chart-legend-item"><span class="chart-legend-dot prev"></span>Previous period</div>' +
       '</div>' : '') +
-      '<div class="chart-frame"><div class="chart-scroll' + (compareMode && hasCompare ? ' compare' : '') + (marksFor(d, d.pageviews.map(function(p) { return p.date; })).stacked ? ' stacked-marks' : '') + '"><div class="chart">' + buildBars(d.pageviews, d.previousPageviews) + '</div></div>' + monthPin(d.pageviews) + '</div>' +
+      '<div class="chart-frame"><div class="chart-scroll' + (compareMode && hasCompare ? ' compare' : '') + (marksFor(d, d.pageviews.map(function(p) { return p.date; })).stacked ? ' stacked-marks' : '') + '"><div class="chart">' + buildBars(d.pageviews, d.previousPageviews) + '</div></div>' + monthPin(d.pageviews) + notePin() + '</div>' +
     '</div>';
   }
 
@@ -1475,7 +1475,31 @@
     var first = series.length ? monthName(series[0].date) : '';
     return '<span class="chart-pin" aria-hidden="true" data-first="' + esc(first) + '">' + esc(first) + '</span>';
   }
+  // A range note's label sits on its first day, and the chart opens on the latest: while the note's
+  // band reaches the chart's left edge and its own label is scrolled out, a copy stays there, as
+  // the month does at the foot
+  function notePin() {
+    return '<span class="chart-note-pin" aria-hidden="true" hidden></span>';
+  }
+  function placeNotePin(scroller) {
+    var pin = scroller.parentNode.querySelector(':scope > .chart-note-pin');
+    if (!pin) return;
+    var edge = scroller.getBoundingClientRect().left;
+    var col = [].find.call(scroller.querySelectorAll('.chart-col'), function(c) { return c.getBoundingClientRect().right > edge + 2; });
+    var band = col && col.getAttribute('data-band');
+    var first = col;
+    while (band && first.previousElementSibling && first.previousElementSibling.getAttribute('data-band') === band) first = first.previousElementSibling;
+    var own = first && first.querySelector(':scope > .chart-note');
+    if (!band || !own || own.getBoundingClientRect().right > edge + 4) {
+      pin.hidden = true;
+      return;
+    }
+    pin.textContent = band;
+    pin.style.top = (own.getBoundingClientRect().top - scroller.parentNode.getBoundingClientRect().top) + 'px';
+    pin.hidden = false;
+  }
   function placeMonthPin(scroller) {
+    placeNotePin(scroller);
     var pin = scroller.nextElementSibling;
     if (!pin || !pin.classList.contains('chart-pin')) return;
     var chart = scroller.querySelector('.chart');
@@ -1509,7 +1533,8 @@
       var covered = dates.filter(function(d) { return d >= a.date && d <= end; });
       if (!covered.length) return;
       (notes[covered[0]] = notes[covered[0]] || []).push(a);
-      if (a.end_date) covered.forEach(function(d) { band[d] = true; });
+      // The first range note over a day names its band, in the day's tooltip and the pinned label
+      if (a.end_date) covered.forEach(function(d) { band[d] = band[d] || a.label; });
     });
     var byDate = {}, stacked = false;
     dates.forEach(function(date) {
@@ -1532,7 +1557,7 @@
         cls += ' has-post';
         html += '<span class="chart-post" aria-hidden="true"></span>';
       }
-      if (cls) byDate[date] = { cls: cls, html: html, posts: dayPosts[date] || [] };
+      if (cls) byDate[date] = { cls: cls, html: html, posts: dayPosts[date] || [], band: band[date] || '' };
     });
     return { byDate: byDate, stacked: stacked };
   }
@@ -1583,13 +1608,20 @@
       var label = formatDay(p.date);
       var picked = hourOpen && p.date === hourDay;
       var posts = marks[p.date] ? marks[p.date].posts : [];
+      // A day under a range note (imported history, a campaign) names it, since the note's own label
+      // sits on the first day only
+      var band = marks[p.date] ? marks[p.date].band : '';
       var day = ' data-date="' + p.date + '" data-action="pick-day" role="button" tabindex="' + (p.date === stop ? 0 : -1) + '" aria-pressed="' + picked + '"' +
+        (band ? ' data-band="' + esc(band) + '"' : '') +
         ' aria-label="' + esc(label + ': ' + num(p.views) + ' views, ' + num(p.visitors) + ' visitors' +
-          (posts.length ? ', ' + posts.length + (posts.length === 1 ? ' post' : ' posts') : '') + '. ' + (picked ? 'Close the hours' : 'See by hour')) + '"';
-      // A day with posts says so in the hint line, so its tooltip keeps two lines over the tallest
-      // bar: the posts themselves, with their text and link, are in the hours a click away
-      var hint = '<div class="tip-hint">' + (posts.length ? '<span class="tip-hint-posts"><span class="post-dot"></span>' +
-        (posts.length === 1 ? 'Post at ' + postTime(posts[0]) : posts.length + ' posts') + '</span> \u00b7 ' + (picked ? 'click to close' : 'click to see by hour') :
+          (posts.length ? ', ' + posts.length + (posts.length === 1 ? ' post' : ' posts') : '') + (band ? ', ' + band : '') + '. ' + (picked ? 'Close the hours' : 'See by hour')) + '"';
+      // A day with posts or under a range note says so in the hint line, so its tooltip keeps two
+      // lines over the tallest bar: the posts themselves, with their text and link, are in the hours a
+      // click away
+      var said = [];
+      if (posts.length) said.push('<span class="tip-hint-posts"><span class="post-dot"></span>' + (posts.length === 1 ? 'Post at ' + postTime(posts[0]) : posts.length + ' posts') + '</span>');
+      if (band) said.push('<span class="tip-hint-band">' + esc(band) + '</span>');
+      var hint = '<div class="tip-hint">' + (said.length ? said.join(' \u00b7 ') + ' \u00b7 ' + (picked ? 'click to close' : 'click to see by hour') :
         (picked ? 'Click to close' : 'Click to see by hour')) + '</div>';
       var prev = showCompare && previousPageviews[i] ? previousPageviews[i] : null;
       var prevH = prev ? Math.max(4, (+prev[key] / maxVal) * 128) : 0;

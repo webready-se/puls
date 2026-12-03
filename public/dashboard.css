@@ -522,6 +522,8 @@ body {
 .chart-month::before { content: ''; position: absolute; left: 0; top: -15px; bottom: 0; border-left: 1px solid var(--line-strong); }
 .chart-pin { left: 4px; pointer-events: none; }
 .chart-pin[data-covered] { visibility: hidden; }
+/* A range note's label kept at the chart's left edge while its band is there and its own label is scrolled out (placeNotePin) */
+.chart-frame > .chart-note-pin { left: 4px; transform: none; z-index: 3; pointer-events: none; }
 /* A day opens its hours (renderHours in dashboard.js): the other days step back, so the picked one
    stands out at a glance in both themes, and it is named above and below, its value and date in
    the accent, its bar a half step deeper in the bars' own colour. Not a ring, and not the accent all
@@ -568,7 +570,7 @@ body {
 .chart-release { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); z-index: 2; font-size: 9px; font-weight: 600; line-height: 14px; color: var(--accent); background: var(--surface); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .chart-col.has-note .chart-val { position: relative; z-index: 1; background: var(--surface); padding: 0 3px; border-radius: 3px; }
 .chart-col.in-note { background-color: var(--note-band); border-radius: 4px; }
-.chart-note { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); z-index: 2; font-size: 9px; font-weight: 600; line-height: 14px; color: var(--note); background: var(--surface); border: 1px solid var(--note); border-radius: 4px; padding: 0 4px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.chart-note, .chart-note-pin { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); z-index: 2; font-size: 9px; font-weight: 600; line-height: 14px; color: var(--note); background: var(--surface); border: 1px solid var(--note); border-radius: 4px; padding: 0 4px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
 .chart-note.stacked { top: -48px; }
 /* Every version or note behind a marker label, shown on hover or a tap (.open). Hidden the
    way .sr-only is, so a screen reader still reads it after the label */
@@ -1159,6 +1161,8 @@ body[data-first-load] .load-status { animation-delay: .3s; }
    reads on the tooltip in both themes where --accent is too dark in light mode */
 .tip-hint-posts { color: var(--bg); }
 .tip-hint-posts .post-dot { background: var(--accent-tile); margin-right: 5px; }
+/* A range note's label in a day's tooltip, cut short so a long note does not widen the tooltip */
+.tip-hint-band { display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .hours-posts { list-style: none; margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 13px; color: var(--text-2); }
 .hours-posts .post-dot { margin-right: 8px; }
 .hours-post-time { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
