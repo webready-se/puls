@@ -1040,8 +1040,28 @@
   document.addEventListener('click', function(e) {
     var mark = e.target.closest('.chart-release, .chart-note');
     document.querySelectorAll('.chart-release.open, .chart-note.open').forEach(function(m) { if (m !== mark) m.classList.remove('open'); });
-    if (mark) mark.classList.toggle('open');
+    if (mark && mark.classList.toggle('open')) placeMarkTip(mark);
   });
+  document.addEventListener('pointerover', function(e) {
+    var mark = e.target.closest && e.target.closest('.chart-release, .chart-note');
+    if (mark) placeMarkTip(mark);
+  });
+
+  // A marker's tip stays within the chart's visible part. The chart scrolls sideways and clips
+  // what lies outside it, and the CSS keeps a tip inside only on the chart's first and last day,
+  // not on a day a scroll has brought to the edge. So once shown, a tip is moved in by what sticks
+  // out, through the CSSOM, which the style policy allows
+  function placeMarkTip(mark) {
+    var tip = mark.nextElementSibling, scroller = mark.closest('.chart-scroll');
+    if (!tip || !tip.classList.contains('mark-tip') || !scroller) return;
+    tip.style.transform = '';
+    var box = scroller.getBoundingClientRect(), r = tip.getBoundingClientRect();
+    if (r.width < 2) return;
+    var shift = Math.max(box.left + 4 - r.left, Math.min(0, box.right - 4 - r.right));
+    if (!shift) return;
+    var now = new DOMMatrixReadOnly(getComputedStyle(tip).transform);
+    tip.style.transform = 'translateX(' + Math.round(now.m41 + shift) + 'px)';
+  }
 
   // ---------- Accessibility ----------
 
