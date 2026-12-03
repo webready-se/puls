@@ -174,7 +174,7 @@ if ($shareToken !== null) {
     // Serve dashboard in shared mode
     $dashboard = __DIR__ . '/dashboard.html';
     if (file_exists($dashboard)) {
-        $html = str_replace('__PULS_VERSION__', PULS_VERSION, file_get_contents($dashboard));
+        $html = str_replace('__PULS_VERSION__', asset_version(), file_get_contents($dashboard));
         $html = share_preview_head($html, $config, $share, public_origin($config, $_SERVER));
         $html = inject_after_title($html, config_block($config, [
             'token' => $share['token'],
@@ -354,8 +354,8 @@ if (!is_authenticated()) {
 // Serve dashboard
 $dashboard = __DIR__ . '/dashboard.html';
 if (file_exists($dashboard)) {
-    // The version in the stylesheet and script URLs, so a new release is fetched and not read from cache
-    $html = str_replace('__PULS_VERSION__', PULS_VERSION, file_get_contents($dashboard));
+    // The version in the stylesheet and script URLs, so a new deploy is fetched and not read from cache
+    $html = str_replace('__PULS_VERSION__', asset_version(), file_get_contents($dashboard));
     $html = inject_after_title($html, config_block($config) . agent_hint($config));
     respond($html, 200, 'text/html', security_headers());
 }
@@ -604,7 +604,7 @@ function show_login(array $config, ?string $error = null): void
     $accent = htmlspecialchars($config['app_accent']);
     $accentEnc = str_replace('#', '%23', $accent);
     $configBlock = config_block($config);
-    $v = PULS_VERSION;
+    $v = asset_version();
 
     respond(<<<HTML
     <!DOCTYPE html>
@@ -2965,6 +2965,23 @@ function shared_tracker_tag(array $config): string
     if (!$config['track_shared_url']) return '';
     $site = $config['track_shared_site'] !== '' ? ' data-site="' . htmlspecialchars($config['track_shared_site'], ENT_QUOTES) . '"' : '';
     return '<script defer src="' . $config['track_shared_url'] . '/?js"' . $site . ' data-path="/" data-query="none"></script>';
+}
+
+/**
+ * The version in the asset URLs of the dashboard and the login page: the release, and a hash of the
+ * files themselves, so a deploy between releases (a merge to main) reaches a browser that cached the
+ * last one. Nginx serves them with no Cache-Control, and a browser keeps a file for hours by its own
+ * guess, so with the release alone it ran the old script against the new API until then
+ */
+function asset_version(): string
+{
+    static $version = null;
+    if ($version !== null) return $version;
+    $hash = hash_init('xxh128');
+    foreach (['theme.js', 'dashboard.js', 'dashboard.css', 'login.js', 'login.css'] as $file) {
+        if (is_file(__DIR__ . '/' . $file)) hash_update_file($hash, __DIR__ . '/' . $file);
+    }
+    return $version = PULS_VERSION . '-' . substr(hash_final($hash), 0, 8);
 }
 
 function inject_after_title(string $html, string $markup): string

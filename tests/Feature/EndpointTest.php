@@ -1119,17 +1119,26 @@ test('api counts beyond the limit, exit pages and the summary come from the same
         ->and($data['summary']['topSourceVisitors'])->toBe(2);
 });
 
-test('the dashboard page links its stylesheet and script with the version, and both are served', function () {
-    $page = http('GET', '/?share=' . createTestShareToken('three-files-' . uniqid()));
-    preg_match("/const PULS_VERSION = '([^']+)'/", file_get_contents(__DIR__ . '/../../public/index.php'), $m);
+test('the dashboard and login pages link their files with a version that changes with the files, and they are served', function () {
+    // The release and a hash of the files: a deploy between releases (a merge to main) changes the
+    // address, so a browser that cached the last script does not run it against the new API
+    $hash = hash_init('xxh128');
+    foreach (['theme.js', 'dashboard.js', 'dashboard.css', 'login.js', 'login.css'] as $file) hash_update_file($hash, __DIR__ . '/../../public/' . $file);
+    $v = PULS_VERSION . '-' . substr(hash_final($hash), 0, 8);
 
+    $page = http('GET', '/?share=' . createTestShareToken('three-files-' . uniqid()));
     expect($page['status'])->toBe(200)
-        ->and($page['body'])->toContain('href="dashboard.css?v=' . $m[1] . '"')
-        ->and($page['body'])->toContain('src="dashboard.js?v=' . $m[1] . '"')
+        ->and($page['body'])->toContain('src="theme.js?v=' . $v . '"')
+        ->and($page['body'])->toContain('href="dashboard.css?v=' . $v . '"')
+        ->and($page['body'])->toContain('src="dashboard.js?v=' . $v . '"')
         ->and($page['body'])->not->toContain('__PULS_VERSION__');
 
-    $css = http('GET', '/dashboard.css?v=' . $m[1]);
-    $js = http('GET', '/dashboard.js?v=' . $m[1]);
+    $login = http('GET', '/');
+    expect($login['body'])->toContain('href="login.css?v=' . $v . '"')
+        ->and($login['body'])->toContain('src="login.js?v=' . $v . '"');
+
+    $css = http('GET', '/dashboard.css?v=' . $v);
+    $js = http('GET', '/dashboard.js?v=' . $v);
     expect($css['status'])->toBe(200)
         ->and(implode("\n", $css['headers']))->toContain('text/css')
         ->and($css['body'])->toContain('--accent-tile')
