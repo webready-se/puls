@@ -70,7 +70,7 @@ A goal is a page or an event. Its tile shows the visitors who converted, their s
 ### And the rest
 
 - **Traffic:** channels (paid, campaign, organic, social, referral, direct), UTM campaigns with a link builder, Google Ads detection, entry and exit pages, bounce rate and engaged time
-- **Over time:** compare with the previous period, custom date ranges, chart notes for campaigns and mentions, release markers from your app version, posts from Instagram, Facebook or a blog on their day, a live visitor count
+- **Over time:** compare with the previous period, custom date ranges, chart notes for campaigns and mentions, release markers from your app version, posts from Instagram, Facebook or a blog on their day, a live visitor count, and the history from Google Analytics or the tool you used before, [imported](docs/import.md) from its own exports
 - **Teams and clients:** one dashboard for many sites, sites in groups, users limited to their own sites, read-only share links, a [JSON and CSV API](docs/api.md)
 - **Tracking without code:** phone and email clicks, downloads, form submissions, outbound links
 - **Keeping personal data out:** drop query strings or turn ids and tokens in URLs into `:id` and `:token` before anything leaves the browser
@@ -135,6 +135,7 @@ You decide what your sites send. [Keeping personal data out of URLs](docs/integr
 - [Install and run](docs/install.md): release download, shared hosting, Nginx, Apache, Laravel Forge, Docker, upgrading
 - [Tracking and integrations](docs/integrations.md): script attributes, custom events, WordPress and frameworks (Next.js, Astro, Laravel, Statamic, React), auto events, server-side bot tracking, reverse proxies
 - [Configuration and CLI](docs/configuration.md): `.env` settings, users and access, share links, excluding your own visits, white-label, every CLI command
+- [Import history](docs/import.md): a site's history from Google Analytics 4 or another tool, so the chart does not start on the day Puls did
 - [Read API](docs/api.md): JSON and CSV with a share token, also for [your AI assistant](docs/api.md#use-it-from-an-ai-assistant)
 - [Changelog](CHANGELOG.md) and [roadmap](ROADMAP.md)
 

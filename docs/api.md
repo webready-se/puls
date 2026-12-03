@@ -80,20 +80,20 @@ Every response compares with the previous period of the same length, in the `pre
 |-------|-------|
 | `totals`, `previousTotals` | `{views, visitors}` |
 | `pageviews`, `previousPageviews` | One row per day: `[{date, views, visitors}]`, every day of the period up to today, a day without pageviews as `0`. The previous period is as long as the period asked for, so its rows line up with the current ones by position |
-| `bounceRate`, `previousBounceRate` | Percentage of visitors with a single pageview. `0` with `path`, which does not measure it |
+| `bounceRate`, `previousBounceRate` | Percentage of visitors with a single pageview. `0` with `path`, which does not measure it. Of Puls's own days only when the period holds [imported history](import.md), and `null` for a period of imported days alone |
 | `medianEngagedSeconds`, `previousMedianEngagedSeconds` | Median engaged time per visitor in a day, visits of one page included ([engaged time](integrations.md#engaged-time)), of the visitors who had a page on screen for at least a second: a page never shown (a background tab, a prerender, a program that loads and leaves) is no reader. With `path`, the time on that page. Whole seconds under a minute, then steps of 5 s to ten minutes, 30 s to an hour and 5 minutes after. `null` when no visitor in the period had a measured second |
 | `medianSessionSeconds`, `previousMedianSessionSeconds` | The earlier measure, which the dashboard no longer shows: median time between first and last pageview, for visitors with more than one, so on a site of one page mostly the time between two visits. Kept for scripts that read it. `0` when no visitor had more than one, and with `path` |
 | `pages`, `pagesTotal` | `[{path, views, visitors}]` and the number of distinct paths |
 | `entryPages` | `[{path, entries, bounces, bounceRate}]` |
 | `exitPages` | `[{path, exits}]` |
 | `referrers`, `referrersTotal` | `[{source, visitors}]`, social domains grouped (`Facebook`, `Instagram` ...) |
-| `channels` | `[{channel, visitors, views, pages_per_visitor}]` |
+| `channels` | `[{channel, visitors, views, pages_per_visitor}]`. `pages_per_visitor` is `null` when none of the channel's visitors came with views, as in history imported from GA4's report exports. Over such history `views` covers fewer days than `visitors`, so `pages_per_visitor` counts only the visitors that came with views: divide `views` by `visitors` and you get less than it |
 | `utm`, `utmTotal` | `[{source, medium, campaign, term, content, visitors}]` |
 | `browsers`, `devices`, `languages` | `[{name, pct}]` |
 | `countries` | `[{code, name, visitors}]` |
 | `events`, `eventsTotal` | `[{event_name, count, visitors}]` |
 | `outbound`, `outboundTotal` | `[{url, clicks, visitors}]` |
-| `goals` | `[{path, label, type, conversions, rate, previousConversions, series, target, targetPeriod}]`, `type` is `page` or `event`. `series` is the visitors who converted per day; `target` is a count per `targetPeriod` (`day`, `week` or `month`), or `null` |
+| `goals` | `[{path, label, type, conversions, rate, previousConversions, series, target, targetPeriod}]`, `type` is `page` or `event`. `series` is the visitors who converted per day; `target` is a count per `targetPeriod` (`day`, `week` or `month`), or `null`. When the period holds [imported history](import.md), a goal counts Puls's own days: `series` starts the day after the import (`imported.since`), so it is shorter than `pageviews`, `rate` is a share of the visitors of those days, and `previousConversions` is `null` when the previous period holds imported days too, since its conversions would come from fewer days |
 | `breakdowns` | Saved event cards: `[{id, site, label, event, group, rows, total, new, count, previousCount, series}]`. `rows` holds the top 50 values, `total` the number of values, `count` and `previousCount` the events with a value in this and the previous period, `series` their count per day |
 | `siteOverview` | On All sites: `[{site, group, views, prev_views, visitors, live, trend, first_seen}]`, `group` is `null` for a site in no group |
 | `summary` | `{bestDay, bestDayViews, peakHour, peakHourStart, peakHourViews, topPage, topPageViews, topSource, topSourceVisitors}`. `peakHourStart` is the hour (0 to 23) that `peakHour` starts |
@@ -104,6 +104,8 @@ Every response compares with the previous period of the same length, in the `pre
 | `bots`, `botCategories`, `botPages`, `botActivity` | Crawler and AI bot visits |
 | `version`, `timezone`, `now` | The Puls version, the install's time zone, and its clock at the answer. Stored times are in that zone, without an offset |
 | `completeThrough` | The latest day whose figures will not change: today goes on until midnight |
+| `imported` | The days of the period that hold history imported from another tool ([`php puls import`](import.md)): `{sources, from, to, kinds, shown}`, or `null` when there are none. `kinds` are the kinds of rows every import of the period carried (`path`, `referrer`, `channel` ...): another list counts Puls's own days only, as entry and exit pages, bounce rate and engaged time always do. `shown` is `false` under a `path`, `channel` or `language` filter, which reads the stored visits and so leaves the imported days out. `since` is the first of Puls's own days after them when the answer covers one site, and `null` for several, where another site's own days can lie before it |
+| `previousImported` | The same for the previous period, `{sources, from, to, kinds}` or `null`, and `null` under a filter. While it holds imported days and the period itself Puls's own, `previousTotals` compares two tools that count differently: the dashboard shows no change then |
 | `tokenExpires` | With a token: its last day, or `null` if it has none. The Markdown report says so too, and warns in the last 14 days. A script that reads every morning can pass that on, instead of stopping without warning |
 | `scope` | For a token for groups: `{type: "group", name: "Shops, Private", groups: ["Shops", "Private"]}` |
 | `botKeptDays` | Set when the period reaches further back than bot visits are kept (`BOT_RETENTION_DAYS`): `botPages` and `botActivity` then cover that many days, while `bots` and `botCategories` cover the whole period. Otherwise `null` |
@@ -121,6 +123,7 @@ Every response compares with the previous period of the same length, in the `pre
 - `hours` always has 24 rows, 0 to 23, in the install's time zone (`TIMEZONE`)
 - `today` and `hourNow` say where the server's clock is, so the hours of today still to come can be told from hours without visits
 - A visitor seen in two hours counts in both, so the hours' visitors can add up to more than the day's; pageviews add up exactly
+- `imported` is `null`, or for a day of [imported history](import.md) `{"hours": true}` when the import carried pageviews per hour and `false` when it did not. Visitors per hour are never imported, so they are `0` on such a day
 - A date that is not `YYYY-MM-DD`, or does not exist (`2026-02-30`), returns `{"error": "Invalid date"}`
 
 ## Event drill-down

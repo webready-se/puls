@@ -713,10 +713,11 @@
     var totalVisitors = +d.totals.visitors;
     var pagesPerVisitor = totalVisitors > 0 ? (totalViews / totalVisitors).toFixed(1) : '–';
 
-    // Trend comparison
+    // Trend comparison. Not against a previous period of imported days while this one holds Puls's
+    // own: that compares two tools that count differently, not two periods
     var prev = d.previousTotals;
     var viewsTrend = null, visitorsTrend = null, ppvTrend = null;
-    if (prev && +prev.views > 0) {
+    if (prev && +prev.views > 0 && !(d.previousImported && hasOwnDays(d))) {
       viewsTrend = Math.round(((totalViews - +prev.views) / +prev.views) * 100);
       visitorsTrend = Math.round(((totalVisitors - +prev.visitors) / +prev.visitors) * 100);
       var prevPpv = +prev.visitors > 0 ? (+prev.views / +prev.visitors) : 0;
@@ -760,8 +761,14 @@
       '</div>');
     }
 
+    // A filter reads the stored visits, which imported days have none of
+    if (d.imported && !d.imported.shown) {
+      html += island('filter-imported', '<p class="filter-note">The filter leaves out the days from ' + esc(importedSource(d.imported)) + ', which hold no single visits to filter.</p>');
+    }
+
     // The numbers and the chart first, then the summary row, goals, pages and sources; saved
     // cards after them. The summary sits above the Goals heading so it does not read as goals.
+    setOwnOnly(d);
     html += island('stats', renderStats(d, totalViews, totalVisitors, pagesPerVisitor, viewsTrend, visitorsTrend, ppvTrend, bounceTrend, sessionTrend)) +
       island('chart', renderChart(d)) +
       island('hours', renderHours()) +
@@ -1184,6 +1191,11 @@
       '<div class="goal-grid-title" data-island="goals-title"><span class="card-title">Goals</span></div>';
     goals.forEach(function(g) {
       var isEvent = g.type === 'event', empty = !g.conversions;
+      // With imported history in the period, a goal counts Puls's own days, which its series holds:
+      // said on the tile, so a few days' count is not read as the whole period's, and a period of
+      // imported days alone shows a dash, not a 0 that reads as nobody converting
+      var ownDays = (g.series || []).length, none = !!ownNone;
+      var counts = ownSince ? (ownDays === 1 ? 'On ' : 'In the ' + ownDays + ' days since ') + formatDateLabel(ownSince) : '';
       var trend = '';
       if (g.previousConversions > 0) {
         var pct = Math.round((g.conversions - g.previousConversions) / g.previousConversions * 100);
@@ -1196,10 +1208,12 @@
           '<button class="goal-remove" data-action="remove-goal" data-path="' + esc(g.path) + '" title="Remove goal" aria-label="Remove goal">&times;</button>' +
         '</div>' +
         '<div class="goal-tile-body">' +
-          '<div><div class="goal-value">' + num(g.conversions) + '</div>' +
-          '<div class="goal-meta">' + (empty ? 'No hits in this period' : g.rate + '% of visitors') + trend + '</div></div>' +
+          '<div><div class="goal-value">' + (none ? '–' : num(g.conversions)) + '</div>' +
+          '<div class="goal-meta">' + (none ? esc(ownNone) : (empty ? 'No hits in this period' : g.rate + '% of visitors') + trend) + '</div></div>' +
           (empty ? '' : sparkline(g.series || [])) +
         '</div>' +
+        // Under the figures, so the sparkline keeps its place beside them
+        (counts ? '<div class="goal-note">' + esc(counts) + '</div>' : '') +
         renderGoalTarget(g, site) +
       '</div>';
     });
@@ -1227,12 +1241,16 @@
       '</form>';
     }
     if (!g.target) return site ? '<button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '">Set target</button>' : '';
-    var goal = Math.max(1, Math.round(g.target * currentDays / TARGET_DAYS[g.targetPeriod]));
+    var change = '<button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '" title="Change the target">' + num(g.target) + ' per ' + g.targetPeriod + '</button>';
+    // With imported history in the period, the target covers the days the goal counts: Puls's own,
+    // which its series holds. A period of imported days alone has none to measure against
+    var days = ownOnly.goal ? (g.series || []).length : currentDays;
+    if (!days) return '<div class="goal-target">Target ' + change + '</div>';
+    var goal = Math.max(1, Math.round(g.target * days / TARGET_DAYS[g.targetPeriod]));
     var reached = g.conversions >= goal;
     return '<div class="goal-meter' + (reached ? ' reached' : '') + '" role="progressbar" aria-label="Target" aria-valuemin="0" aria-valuemax="' + goal + '" aria-valuenow="' + Math.min(g.conversions, goal) + '">' +
         '<div class="goal-meter-fill" data-w="' + Math.min(100, g.conversions / goal * 100) + '"></div></div>' +
-      '<div class="goal-target">' + num(g.conversions) + ' / ' + num(goal) + (reached ? ' · reached' : '') +
-        ' <button class="goal-target-set" data-action="edit-goal-target" data-key="' + key + '" title="Change the target">' + num(g.target) + ' per ' + g.targetPeriod + '</button></div>';
+      '<div class="goal-target">' + num(g.conversions) + ' / ' + num(goal) + (reached ? ' · reached' : '') + ' ' + change + '</div>';
   }
 
   window.editGoalTarget = function(key) {
@@ -1269,6 +1287,7 @@
         '<div class="summary-card-label">Peak hour</div>' +
         '<div class="summary-card-value">' + clock(summary.peakHourStart) + '–' + clock((summary.peakHourStart + 1) % 24) + '</div>' +
         '<div class="summary-card-sub">' + num(summary.peakHourViews) + ' views</div>' +
+        (ownOnly.hour ? '<div class="summary-card-sub">' + esc(ownOnly.hour) + '</div>' : '') +
       '</div>';
     }
     if (summary.topPage) {
@@ -1383,17 +1402,78 @@
   }
 
   function renderStats(d, views, visitors, pagesPerVisitor, viewsTrend, visitorsTrend, ppvTrend, bounceTrend, sessionTrend) {
+    // Imported days carry views and visitors, not bounce rate or time: those two say which days
+    // they count, or that the period has none of Puls's own
+    var own = d.imported && d.imported.shown ? importedNote(d) : null;
     return '<div class="stats">' +
       statCard('Pageviews', num(views), icons.eye, viewsTrend) +
       statCard('Unique visitors', num(visitors), icons.users, visitorsTrend) +
-      statCard('Bounce rate', d.path ? '–' : d.bounceRate + '%', icons.bounce, bounceTrend, true) +
+      statCard('Bounce rate', d.path || d.bounceRate === null ? '–' : d.bounceRate + '%', icons.bounce, bounceTrend, true, d.path ? null : own) +
       statCard('Pages / visitor', pagesPerVisitor, icons.layers, ppvTrend) +
-      statCard('Time / visitor', formatDuration(d.medianEngagedSeconds), icons.clock, sessionTrend) +
+      statCard('Time / visitor', formatDuration(d.medianEngagedSeconds), icons.clock, sessionTrend, false, own) +
       statCard('Live now', num(d.live), icons.zap, null) +
     '</div>';
   }
 
-  function statCard(label, value, icon, trend, inverted) {
+  // The cards that count Puls's own days only, when the period holds imported history: those of a kind
+  // the import did not carry (an export of another tool can hold fewer), and entry and exit pages,
+  // which no import carries. kind -> the line the card shows
+  var ownOnly = {};
+  // For goal tiles, which say on each tile how many days they count: the first of Puls's own, and
+  // the note for a period without any
+  var ownSince = null, ownNone = '';
+  function setOwnOnly(d) {
+    ownOnly = {};
+    ownSince = null;
+    ownNone = '';
+    if (!d.imported || !d.imported.shown) return;
+    var note = importedNote(d);
+    // No import carries goals, events or outbound clicks: they count Puls's own days, as the API does
+    ['hour', 'path', 'entry', 'exit', 'referrer', 'utm', 'channel', 'browser', 'device', 'country', 'language', 'goal', 'event', 'outbound'].forEach(function(kind) {
+      if ((d.imported.kinds || []).indexOf(kind) < 0) ownOnly[kind] = note;
+    });
+    if (hasOwnDays(d) && d.imported.since) ownSince = d.imported.since;
+    else ownNone = 'Not in ' + importedHistory(d.imported);
+  }
+  function ownOnlyNote(kind) { return ownOnly[kind] ? '<p class="panel-note">' + esc(ownOnly[kind]) + '</p>' : ''; }
+
+  // The tool imported history came from, as its import named it, for the notes that say which days a
+  // figure counts: "Google Analytics", or "the imported history" for several tools
+  function importedSource(imported) {
+    var sources = (imported && imported.sources) || [];
+    return sources.length === 1 ? sources[0] : 'imported history';
+  }
+  function importedHistory(imported) {
+    var sources = (imported && imported.sources) || [];
+    return sources.length === 1 ? 'the ' + sources[0] + ' history' : 'the imported history';
+  }
+  // Whether the period holds days Puls counted itself: its last day lies after the imported ones
+  function hasOwnDays(d) {
+    var last = d.pageviews && d.pageviews.length ? d.pageviews[d.pageviews.length - 1].date : '';
+    return !d.imported || d.imported.to < last;
+  }
+  // The line under a figure that counts Puls's own days only: since when, for one site; that it
+  // leaves the imported days out, on several sites, where another site's own days lie before them;
+  // or that the history has none of it. The day with its year when the period starts in another
+  function importedNote(d) {
+    if (!hasOwnDays(d)) return 'Not in ' + importedHistory(d.imported);
+    if (!d.imported.since) return 'Leaves out the ' + importedSource(d.imported) + ' days';
+    return 'Counted since ' + sinceLabel(d, d.imported.since);
+  }
+  function sinceLabel(d, since) {
+    var first = d.pageviews && d.pageviews.length ? d.pageviews[0].date : since;
+    var dt = new Date(since + 'T00:00:00');
+    return dt.toLocaleDateString('en-US', first.slice(0, 4) === since.slice(0, 4) ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  // The day after a YYYY-MM-DD day, as one
+  function dayAfter(dateStr) {
+    var dt = new Date(dateStr + 'T00:00:00');
+    dt.setDate(dt.getDate() + 1);
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+  }
+
+  function statCard(label, value, icon, trend, inverted, note) {
     var trendHtml = '';
     if (trend !== null && trend !== undefined) {
       var good = inverted ? trend < 0 : trend > 0;
@@ -1408,6 +1488,7 @@
       '<div class="stat-top"><div>' +
       '<div class="stat-value">' + value + '</div>' +
       trendHtml +
+      (note ? '<div class="stat-note">' + esc(note) + '</div>' : '') +
       '</div><div class="stat-icon">' + icon + '</div></div></div>';
   }
 
@@ -1444,9 +1525,9 @@
       (noteSite() ? renderNoteForm() : '') +
       (compareMode && hasCompare ? '<div class="chart-legend chart-legend-top">' +
         '<div class="chart-legend-item"><span class="chart-legend-dot current"></span>Current period</div>' +
-        '<div class="chart-legend-item"><span class="chart-legend-dot prev"></span>Previous period</div>' +
+        '<div class="chart-legend-item"><span class="chart-legend-dot prev"></span>Previous period' + previousSource(d) + '</div>' +
       '</div>' : '') +
-      '<div class="chart-frame"><div class="chart-scroll' + (compareMode && hasCompare ? ' compare' : '') + (marksFor(d, d.pageviews.map(function(p) { return p.date; })).stacked ? ' stacked-marks' : '') + '"><div class="chart">' + buildBars(d.pageviews, d.previousPageviews) + '</div></div>' + monthPin(d.pageviews) + '</div>' +
+      '<div class="chart-frame"><div class="chart-scroll' + (compareMode && hasCompare ? ' compare' : '') + (marksFor(d, d.pageviews.map(function(p) { return p.date; })).stacked ? ' stacked-marks' : '') + '"><div class="chart">' + buildBars(d.pageviews, d.previousPageviews) + '</div></div>' + monthPin(d.pageviews) + notePin() + '</div>' +
     '</div>';
   }
 
@@ -1463,7 +1544,39 @@
     var first = series.length ? monthName(series[0].date) : '';
     return '<span class="chart-pin" aria-hidden="true" data-first="' + esc(first) + '">' + esc(first) + '</span>';
   }
+  // What Compare's previous period holds when it is imported history, in whole or in part
+  function previousSource(d) {
+    var p = d.previousImported, rows = d.previousPageviews || [];
+    if (!p || !rows.length) return '';
+    var whole = p.from <= rows[0].date && p.to >= rows[rows.length - 1].date;
+    return ', ' + (whole ? '' : 'partly ') + 'from ' + esc(importedSource(p));
+  }
+
+  // A range note's label sits on its first day, and the chart opens on the latest: while the note's
+  // band reaches the chart's left edge and its own label is scrolled out, a copy stays there, as
+  // the month does at the foot
+  function notePin() {
+    return '<span class="chart-note-pin" aria-hidden="true" hidden></span>';
+  }
+  function placeNotePin(scroller) {
+    var pin = scroller.parentNode.querySelector(':scope > .chart-note-pin');
+    if (!pin) return;
+    var edge = scroller.getBoundingClientRect().left;
+    var col = [].find.call(scroller.querySelectorAll('.chart-col'), function(c) { return c.getBoundingClientRect().right > edge + 2; });
+    var band = col && col.getAttribute('data-band');
+    var first = col;
+    while (band && first.previousElementSibling && first.previousElementSibling.getAttribute('data-band') === band) first = first.previousElementSibling;
+    var own = first && first.querySelector(':scope > .chart-note');
+    if (!band || !own || own.getBoundingClientRect().right > edge + 4) {
+      pin.hidden = true;
+      return;
+    }
+    pin.textContent = band;
+    pin.style.top = (own.getBoundingClientRect().top - scroller.parentNode.getBoundingClientRect().top) + 'px';
+    pin.hidden = false;
+  }
   function placeMonthPin(scroller) {
+    placeNotePin(scroller);
     var pin = scroller.nextElementSibling;
     if (!pin || !pin.classList.contains('chart-pin')) return;
     var chart = scroller.querySelector('.chart');
@@ -1497,7 +1610,8 @@
       var covered = dates.filter(function(d) { return d >= a.date && d <= end; });
       if (!covered.length) return;
       (notes[covered[0]] = notes[covered[0]] || []).push(a);
-      if (a.end_date) covered.forEach(function(d) { band[d] = true; });
+      // The first range note over a day names its band, in the day's tooltip and the pinned label
+      if (a.end_date) covered.forEach(function(d) { band[d] = band[d] || a.label; });
     });
     var byDate = {}, stacked = false;
     dates.forEach(function(date) {
@@ -1520,7 +1634,7 @@
         cls += ' has-post';
         html += '<span class="chart-post" aria-hidden="true"></span>';
       }
-      if (cls) byDate[date] = { cls: cls, html: html, posts: dayPosts[date] || [] };
+      if (cls) byDate[date] = { cls: cls, html: html, posts: dayPosts[date] || [], band: band[date] || '' };
     });
     return { byDate: byDate, stacked: stacked };
   }
@@ -1571,13 +1685,20 @@
       var label = formatDay(p.date);
       var picked = hourOpen && p.date === hourDay;
       var posts = marks[p.date] ? marks[p.date].posts : [];
+      // A day under a range note (imported history, a campaign) names it, since the note's own label
+      // sits on the first day only
+      var band = marks[p.date] ? marks[p.date].band : '';
       var day = ' data-date="' + p.date + '" data-action="pick-day" role="button" tabindex="' + (p.date === stop ? 0 : -1) + '" aria-pressed="' + picked + '"' +
+        (band ? ' data-band="' + esc(band) + '"' : '') +
         ' aria-label="' + esc(label + ': ' + num(p.views) + ' views, ' + num(p.visitors) + ' visitors' +
-          (posts.length ? ', ' + posts.length + (posts.length === 1 ? ' post' : ' posts') : '') + '. ' + (picked ? 'Close the hours' : 'See by hour')) + '"';
-      // A day with posts says so in the hint line, so its tooltip keeps two lines over the tallest
-      // bar: the posts themselves, with their text and link, are in the hours a click away
-      var hint = '<div class="tip-hint">' + (posts.length ? '<span class="tip-hint-posts"><span class="post-dot"></span>' +
-        (posts.length === 1 ? 'Post at ' + postTime(posts[0]) : posts.length + ' posts') + '</span> \u00b7 ' + (picked ? 'click to close' : 'click to see by hour') :
+          (posts.length ? ', ' + posts.length + (posts.length === 1 ? ' post' : ' posts') : '') + (band ? ', ' + band : '') + '. ' + (picked ? 'Close the hours' : 'See by hour')) + '"';
+      // A day with posts or under a range note says so in the hint line, so its tooltip keeps two
+      // lines over the tallest bar: the posts themselves, with their text and link, are in the hours a
+      // click away
+      var said = [];
+      if (posts.length) said.push('<span class="tip-hint-posts"><span class="post-dot"></span>' + (posts.length === 1 ? 'Post at ' + postTime(posts[0]) : posts.length + ' posts') + '</span>');
+      if (band) said.push('<span class="tip-hint-band">' + esc(band) + '</span>');
+      var hint = '<div class="tip-hint">' + (said.length ? said.join(' \u00b7 ') + ' \u00b7 ' + (picked ? 'click to close' : 'click to see by hour') :
         (picked ? 'Click to close' : 'Click to see by hour')) + '</div>';
       var prev = showCompare && previousPageviews[i] ? previousPageviews[i] : null;
       var prevH = prev ? Math.max(4, (+prev[key] / maxVal) * 128) : 0;
@@ -1713,7 +1834,18 @@
     var posts = postsMode && lastData && lastData.posts ? lastData.posts.filter(function(p) { return p.date === hourDay; }) : [];
     var postHours = {};
     posts.forEach(function(p) { postHours[+p.time.slice(0, 2)] = true; });
-    if (data) {
+    // A day of imported history: its pageviews per hour when the import carried them, never its
+    // visitors per hour, which no import holds
+    var history = importedHistory(lastData && lastData.imported);
+    var sources = (lastData && lastData.imported && lastData.imported.sources) || [];
+    var fromTool = sources.length === 1 ? 'From ' + sources[0] : 'Imported';
+    var missing = data && data.imported && (!data.imported.hours ? history.charAt(0).toUpperCase() + history.slice(1) + ' has no hours for this day.' :
+      key === 'visitors' ? history.charAt(0).toUpperCase() + history.slice(1) + ' has pageviews by hour, not visitors.' : '');
+    if (missing) {
+      sub = esc(fromTool);
+      body = '<p class="hours-missing muted">' + esc(missing) + '</p>' + hourPosts(posts);
+    } else if (data) {
+      if (data.imported) sub = esc(fromTool) + zoneNote();
       // Today's hours still to come have no bar
       var last = data.date === data.today ? data.hourNow : 23;
       var max = Math.max.apply(null, data.hours.map(function(r) { return r[key]; }).concat([1]));
@@ -1912,9 +2044,9 @@
 
   function renderTabbedPages(pages, entryPages, exitPages, pagesTotal) {
     var tabs = [
-      { id: 'popular', label: 'Popular', rows: pages, valKey: 'views', color: 'var(--accent-tile)', expand: 'pages', total: pagesTotal },
-      { id: 'entry', label: 'Entry', rows: entryPages, valKey: 'entries', color: '#059669', expand: 'entryPages', total: 0 },
-      { id: 'exit', label: 'Exit', rows: exitPages, valKey: 'exits', color: '#d97706', expand: 'exitPages', total: 0 }
+      { id: 'popular', kind: 'path', label: 'Popular', rows: pages, valKey: 'views', color: 'var(--accent-tile)', expand: 'pages', total: pagesTotal },
+      { id: 'entry', kind: 'entry', label: 'Entry', rows: entryPages, valKey: 'entries', color: '#059669', expand: 'entryPages', total: 0 },
+      { id: 'exit', kind: 'exit', label: 'Exit', rows: exitPages, valKey: 'exits', color: '#d97706', expand: 'exitPages', total: 0 }
     ];
 
     var html = '<div class="card">' +
@@ -1926,6 +2058,7 @@
 
     tabs.forEach(function(t, i) {
       html += '<div class="tab-panel" data-panel="' + t.id + '"' + (i !== 0 ? ' hidden' : '') + '>' +
+        ownOnlyNote(t.kind) +
         renderTableContent(t.rows, 'path', t.valKey, t.color, true) +
         showAllBtn(t.total, t.expand, t.label + ' pages') +
       '</div>';
@@ -1994,7 +2127,7 @@
 
   function renderChannels(channels) {
     return '<div class="card"><span class="card-title">Channels</span><div class="mt-14">' +
-      renderChannelsContent(channels) + '</div></div>';
+      ownOnlyNote('channel') + renderChannelsContent(channels) + '</div></div>';
   }
 
   function renderTabbedTraffic(referrers, utm, referrersTotal, utmTotal, events, eventsTotal, outbound, outboundTotal) {
@@ -2006,18 +2139,22 @@
         '<div class="card-tab" data-tab="outbound" data-action="page-tab">Outbound</div>' +
       '</div>' +
       '<div class="tab-panel" data-panel="sources">' +
+        ownOnlyNote('referrer') +
         renderTableContent(referrers, 'source', 'visitors', '#19acca') +
         showAllBtn(referrersTotal, 'referrers', 'Traffic sources') +
       '</div>' +
       '<div class="tab-panel" data-panel="utm" hidden>' +
+        ownOnlyNote('utm') +
         renderUtmContent(utm) +
         showAllBtn(utmTotal, 'utm', 'UTM campaigns') +
       '</div>' +
       '<div class="tab-panel" data-panel="events" hidden>' +
+        ownOnlyNote('event') +
         renderEventsContent((events || []).slice(0, 10)) +
         showAllBtn(eventsTotal, 'events', 'Custom events') +
       '</div>' +
       '<div class="tab-panel" data-panel="outbound" hidden>' +
+        ownOnlyNote('outbound') +
         renderOutboundContent(outbound) +
         showAllBtn(outboundTotal, 'outbound', 'Outbound links') +
       '</div>' +
@@ -2109,10 +2246,10 @@
         '<div class="card-tab" data-tab="countries" data-action="page-tab">Countries</div>' +
         '<div class="card-tab" data-tab="languages" data-action="page-tab">Languages</div>' +
       '</div>' +
-      '<div class="tab-panel" data-panel="browsers">' + renderPctBars(browsers, 'var(--accent-tile)') + '</div>' +
-      '<div class="tab-panel" data-panel="devices" hidden>' + renderPctBars(devices, '#19acca') + '</div>' +
-      '<div class="tab-panel" data-panel="countries" hidden>' + renderCountries(countries) + '</div>' +
-      '<div class="tab-panel" data-panel="languages" hidden>' + renderPctBars(languages, '#059669') + '</div>' +
+      '<div class="tab-panel" data-panel="browsers">' + ownOnlyNote('browser') + renderPctBars(browsers, 'var(--accent-tile)') + '</div>' +
+      '<div class="tab-panel" data-panel="devices" hidden>' + ownOnlyNote('device') + renderPctBars(devices, '#19acca') + '</div>' +
+      '<div class="tab-panel" data-panel="countries" hidden>' + ownOnlyNote('country') + renderCountries(countries) + '</div>' +
+      '<div class="tab-panel" data-panel="languages" hidden>' + ownOnlyNote('language') + renderPctBars(languages, '#059669') + '</div>' +
     '</div>';
     return html;
   }
@@ -2138,7 +2275,7 @@
       var slug = channelSlugs[c.channel] || '';
       html += '<div class="trow trow-clickable' + pickClass(currentChannel, slug) + '" role="button" tabindex="0" aria-pressed="' + (currentChannel === slug) + '" data-tint="' + color + '" data-action="filter-channel" data-channel="' + slug + '">' +
         '<span class="trow-label">' + esc(c.channel) +
-          ' <span class="faint fs-11">' + c.pages_per_visitor + ' p/v</span>' +
+          (c.pages_per_visitor !== null ? ' <span class="faint fs-11">' + c.pages_per_visitor + ' p/v</span>' : '') +
         '</span>' +
         '<div class="trow-bar"><div class="trow-fill" data-w="' + pct + '" data-bg="' + color + '"></div></div>' +
         '<span class="trow-val">' + num(c.visitors) + '</span>' +

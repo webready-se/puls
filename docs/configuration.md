@@ -163,6 +163,8 @@ php puls bots:unknown [<site>] --days=30 # The user agents behind visits Puls ha
 php puls posts:add --json < post.json    # Add a post to show on its day (one post as JSON on stdin)
 php puls posts:list [<site>] --days=30   # The latest posts, newest first
 php puls posts:remove [<id>] [--yes]     # Remove a post deleted on the platform or sent to the wrong site (without an id, pick from the latest)
+php puls import <file>... --site=<site>  # Import history from the tool used before Puls (GA4's report exports, - for stdin, --dry-run, see import.md)
+php puls import:remove [<site>] [--yes]  # Take a site's imported history and its chart note out again
 php puls exclude:add <site> <ip>         # Stop counting an IP or range (e.g. 81.2.3.0/24, site * = all)
 php puls exclude:list                    # List excluded IPs
 php puls exclude:remove <site> <ip>      # Count an excluded IP again
