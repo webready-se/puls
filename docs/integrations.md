@@ -94,7 +94,7 @@ php puls sites:clean-paths my-app --query --ids --tokens
 
 ## Strict mode
 
-Puls sets no cookies and stores nothing in a visitor's browser, but the standard script reads a few things from it: the page the visitor came from (`document.referrer`), the window's width for the device, whether a program drives the browser (`navigator.webdriver`), whether the page is visible and in use for [engaged time](#engaged-time), and the [per-browser opt-out](#per-browser) in `localStorage`. Some readings of the ePrivacy rules count any such read as access to the visitor's device, which needs consent. Germany's § 25 TDDDG, as its data protection authorities read it, is one.
+Puls sets no cookies and stores nothing in a visitor's browser, but the standard script reads a few things from it: the page the visitor came from (`document.referrer`), the window's width for the device, whether a program drives the browser (`navigator.webdriver`), whether the page is visible and in use for [engaged time](#engaged-time), and the [per-browser opt-out](#per-browser) in `localStorage`. The EU's ePrivacy rules (Article 5(3) of the ePrivacy Directive, written into each country's own law) ask for consent to read information from a visitor's device unless it is strictly necessary, and the strictest readings count any such read, cookies or not. The EU data protection authorities' joint guidelines (EDPB 2/2023) read it that way, and so do Germany's for § 25 TDDDG.
 
 `data-strict` reads none of it. Any value turns it on, `false` too: leave the attribute out to turn it off.
 
