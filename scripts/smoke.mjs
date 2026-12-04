@@ -1607,6 +1607,74 @@ async function main() {
   if (result6.exceptionDetails) errors.push(`Tracker steps threw: ${result6.exceptionDetails.exception?.description}`);
   failures.push(...(Array.isArray(result6.result?.value) ? result6.result.value : []));
 
+  // 12. data-strict, on a page without the dashboard's own script: every read that the strictest
+  // reading of the ePrivacy rules counts as access to the device is watched, and the script may make
+  // none (referrer, width, webdriver, visibility, localStorage), nor listen for input, visibility,
+  // leaving, the opt-out hash or clicks (data-outbound and data-auto-events are off). It still sends
+  // the page's own address with its campaign, a single-page app's navigation and puls.track()
+  const waitStrict = loaded();
+  await send('Page.navigate', { url: `${base}/?health` });
+  await waitStrict;
+  const strictSteps = async () => {
+    const fails = [];
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const sent = [];
+    const reads = [];
+    const listened = [];
+    navigator.sendBeacon = (url, body) => { sent.push({ url: String(url), body: JSON.parse(body) }); return true; };
+    const watch = (obj, name, value) => Object.defineProperty(obj, name, { configurable: true, get: () => { reads.push(name); return value; } });
+    watch(document, 'referrer', 'https://elsewhere.example/');
+    watch(document, 'visibilityState', 'visible');
+    watch(document, 'hidden', false);
+    watch(window, 'innerWidth', 1280);
+    watch(navigator, 'webdriver', false);
+    const storage = {};
+    for (const m of ['getItem', 'setItem', 'removeItem']) {
+      storage[m] = Storage.prototype[m];
+      Storage.prototype[m] = function () { reads.push(`localStorage.${m}`); return storage[m].apply(this, arguments); };
+    }
+    const add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type) { listened.push(type); return add.apply(this, arguments); };
+    const logged = [];
+    const consoleLog = console.log;
+    console.log = (...args) => { logged.push(args.join(' ')); };
+    try {
+      history.replaceState(null, '', '/?health&utm_source=newsletter');
+      const el = document.createElement('script');
+      el.src = '/?js';
+      el.dataset.site = 'smoke-strict';
+      el.dataset.strict = '';
+      el.dataset.outbound = '';
+      el.dataset.autoEvents = '';
+      el.dataset.debug = '';
+      document.head.appendChild(el);
+      const pages = () => sent.filter((b) => b.url.endsWith('?collect')).map((b) => b.body);
+      for (let t = 0; t < 5000 && !pages().length; t += 100) await sleep(100);
+      const first = pages()[0];
+      if (!first) return ['data-strict still counts the pageview on load'];
+      if (Object.keys(first).sort().join() !== 'site,u,utm,v' || first.u !== '/?health&utm_source=newsletter' || first.utm?.source !== 'newsletter' || first.site !== 'smoke-strict') fails.push(`data-strict sends the page's address, its campaign and the site, and nothing the browser holds (sent ${JSON.stringify(first)})`);
+      history.pushState(null, '', '/spa');
+      for (let t = 0; t < 2000 && pages().length < 2; t += 100) await sleep(100);
+      window.puls.page('/next');
+      for (let t = 0; t < 2000 && pages().length < 3; t += 100) await sleep(100);
+      if (pages().map((b) => b.u).slice(1).join() !== '/spa,/next') fails.push(`data-strict counts a single-page app's navigation and puls.page() (sent ${pages().map((b) => b.u).join(', ')})`);
+      window.puls.track('strict_event', { a: 1 });
+      if (!sent.some((b) => b.url.endsWith('?event') && b.body.event_name === 'strict_event')) fails.push('data-strict still sends puls.track()');
+      if (reads.length) fails.push(`data-strict reads nothing from the browser (read ${[...new Set(reads)].join(', ')})`);
+      const kept = listened.filter((t) => t !== 'popstate');
+      if (kept.length) fails.push(`data-strict listens for navigation only (also listened for ${[...new Set(kept)].join(', ')})`);
+      if (!logged.some((l) => l.startsWith('[puls] strict:'))) fails.push('with data-debug, the console says strict mode is on');
+    } finally {
+      console.log = consoleLog;
+      EventTarget.prototype.addEventListener = add;
+      for (const m of Object.keys(storage)) Storage.prototype[m] = storage[m];
+    }
+    return fails;
+  };
+  const resultStrict = await send('Runtime.evaluate', { expression: `(${strictSteps.toString()})()`, awaitPromise: true, returnByValue: true });
+  if (resultStrict.exceptionDetails) errors.push(`Strict tracker steps threw: ${resultStrict.exceptionDetails.exception?.description}`);
+  failures.push(...(Array.isArray(resultStrict.result?.value) ? resultStrict.result.value : []));
+
   // A white-labelled install on a 12-hour clock, on a server of its own: a shared link's tab names
   // the install, not Puls (the dashboard's tab title, the login page's comes from PHP), and a post's
   // time reads as the install's other clock times. Its shared pages also carry the tracking script of
@@ -1648,7 +1716,7 @@ async function main() {
     failures.forEach((f) => console.error('  - ' + f));
     process.exitCode = 1;
   } else {
-    console.log('Dashboard smoke test passed: load, section order, islands kept across a refresh, bots, pages to fix and tools folded with a summary (a click opens and is remembered), release markers (newest by number, tip on hover or tap, one line), a long note\'s tooltip wrapped and inside the chart at a scrolled edge, posts (a dot on their day in the main and event chart, how many in the tooltip\'s hint line, which keeps its height so the tallest day\'s fits, the count in the day\'s label, a Posts button only when the period has one, off remembered across a reload; the day\'s posts in its hours card with a link only to a web address and a dot under their hour), breakdown card (count, sparkline, Show all) and its details, arranging cards (keys, drag), renaming a card in place (Enter, saved on blur), undo for card and goal removal, hostile event, path and site names render as text, entry page bounce, annotations (shared view, add, relabel, remove), excluding your own address in Settings, Settings as an overview (folded with a summary that follows changes, the note hint opens Chart notes, folded again on the next open), keyboard drill-down, group by version, funnel incl. unseen event, compare, 90 days, a day without visits (a faint bar that says 0, its tooltip at full strength, no Compare without visits before), chart tab remembered, times in the configured zone (named in the footer for a viewer elsewhere), Today period wording, a period without visits on a tracked site (Today says the page updates by itself, a longer one where to look, no snippet), light theme, All sites (site picker: list under its button, arrow keys, Home and End, typing a name, the mouse moving the one highlight, Escape, a click outside and CMD+K close it; site overview, a row opens the site and is remembered; sites under their group in the picker and the overview, a group\'s header sums its sites, Other sites only counted, a group folds on its header and is remembered, headers on one line at phone width), sites in CMD+K (listed at once, filtered with names that start with the query first, a group\'s name matching its sites, / for pages only, Enter opens the first), a dash for Time / session and Bounce rate under a page filter, logged-in goal for an unseen event (dimmed tile, target bar), tabs pattern, dialog focus trap, status announcements, the tracking script\'s puls.page() (queued, the current URL once, a path or a full URL through data-query and the id rule, another site ignored; engaged time sent when hidden and before the next pageview, once per total, nothing under a second, two minutes at most after the last input, a playing video as input), a white-labelled install\'s name in a shared link\'s tab, a post\'s time on a 12-hour install, a shared page\'s tracking script from another Puls, Reduce Motion (no animation repeats forever, no smooth scroll), imported history (its days under their note, whose label stays at the chart\'s edge while scrolling, bounce rate, time, goals and the cards of kinds it lacks saying which days they count, a goal\'s target over Puls\'s own days and a dash for a period without them, an imported day without hours saying so, no trend arrows against imported days and Compare naming their tool). No JS errors.');
+    console.log('Dashboard smoke test passed: load, section order, islands kept across a refresh, bots, pages to fix and tools folded with a summary (a click opens and is remembered), release markers (newest by number, tip on hover or tap, one line), a long note\'s tooltip wrapped and inside the chart at a scrolled edge, posts (a dot on their day in the main and event chart, how many in the tooltip\'s hint line, which keeps its height so the tallest day\'s fits, the count in the day\'s label, a Posts button only when the period has one, off remembered across a reload; the day\'s posts in its hours card with a link only to a web address and a dot under their hour), breakdown card (count, sparkline, Show all) and its details, arranging cards (keys, drag), renaming a card in place (Enter, saved on blur), undo for card and goal removal, hostile event, path and site names render as text, entry page bounce, annotations (shared view, add, relabel, remove), excluding your own address in Settings, Settings as an overview (folded with a summary that follows changes, the note hint opens Chart notes, folded again on the next open), keyboard drill-down, group by version, funnel incl. unseen event, compare, 90 days, a day without visits (a faint bar that says 0, its tooltip at full strength, no Compare without visits before), chart tab remembered, times in the configured zone (named in the footer for a viewer elsewhere), Today period wording, a period without visits on a tracked site (Today says the page updates by itself, a longer one where to look, no snippet), light theme, All sites (site picker: list under its button, arrow keys, Home and End, typing a name, the mouse moving the one highlight, Escape, a click outside and CMD+K close it; site overview, a row opens the site and is remembered; sites under their group in the picker and the overview, a group\'s header sums its sites, Other sites only counted, a group folds on its header and is remembered, headers on one line at phone width), sites in CMD+K (listed at once, filtered with names that start with the query first, a group\'s name matching its sites, / for pages only, Enter opens the first), a dash for Time / session and Bounce rate under a page filter, logged-in goal for an unseen event (dimmed tile, target bar), tabs pattern, dialog focus trap, status announcements, the tracking script\'s puls.page() (queued, the current URL once, a path or a full URL through data-query and the id rule, another site ignored; engaged time sent when hidden and before the next pageview, once per total, nothing under a second, two minutes at most after the last input, a playing video as input), data-strict (only the page\'s address, its campaign and the site, said in the console with data-debug, a single-page app\'s navigation and puls.track(), nothing read from the browser and no listener but navigation), a white-labelled install\'s name in a shared link\'s tab, a post\'s time on a 12-hour install, a shared page\'s tracking script from another Puls, Reduce Motion (no animation repeats forever, no smooth scroll), imported history (its days under their note, whose label stays at the chart\'s edge while scrolling, bounce rate, time, goals and the cards of kinds it lacks saying which days they count, a goal\'s target over Puls\'s own days and a dash for a period without them, an imported day without hours saying so, no trend arrows against imported days and Compare naming their tool). No JS errors.');
   }
 }
 

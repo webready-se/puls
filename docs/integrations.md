@@ -34,6 +34,7 @@ Expect it to be lower than the time in Google Analytics or Plausible, for two re
 | `data-collapse-ids` | Sends numeric path segments as `:id`, so `/lead/1234` becomes `/lead/:id` ([more](#keeping-personal-data-out-of-urls)) |
 | `data-collapse-tokens` | Sends token segments (cuid, UUID and similar ids) as `:token`, so `/movement/ckx3abc...` becomes `/movement/:token` ([more](#keeping-personal-data-out-of-urls)) |
 | `data-path="/:token"` | Path to send instead of the page URL ([more](#keeping-personal-data-out-of-urls)) |
+| `data-strict` | Sends only the page's address: no referrer, window width, `webdriver`, visibility or `localStorage`, so no sources, devices or engaged time ([more](#strict-mode)) |
 | `data-debug` | Logs every pageview and event to the console ([more](#debug-mode)) |
 
 ### Checklist for a new site or app
@@ -90,6 +91,34 @@ php puls sites:clean-paths my-app --query --ids --tokens
 `--query` drops query strings (`--keep=page,tab` keeps those parameters), `--ids` collapses numeric segments and `--tokens` replaces token segments (16 or more letters and digits containing both, or a UUID) with `:token`. Take a [backup](install.md#backups) first (`php puls backup`): the rewrite cannot be undone.
 
 **Event data.** The same rule applies to `puls.track`: send stable ids such as a department or a page type, never names, email addresses, phone numbers or user ids.
+
+## Strict mode
+
+Puls sets no cookies and stores nothing in a visitor's browser, but the standard script reads a few things from it: the page the visitor came from (`document.referrer`), the window's width for the device, whether a program drives the browser (`navigator.webdriver`), whether the page is visible and in use for [engaged time](#engaged-time), and the [per-browser opt-out](#per-browser) in `localStorage`. Some readings of the ePrivacy rules count any such read as access to the visitor's device, which needs consent. Germany's § 25 TDDDG, as its data protection authorities read it, is one.
+
+`data-strict` reads none of it. Any value turns it on, `false` too: leave the attribute out to turn it off.
+
+```html
+<script defer src="https://your-puls-domain/?js" data-site="my-site" data-strict></script>
+```
+
+The script then sends only what comes from the page's own address, which the browser already sent to your site to get the page: the path (or `data-path`), the part after `?` (all of it, unless [`data-query`](#keeping-personal-data-out-of-urls) drops some) and UTM parameters, with the site (`data-site`, or the page's hostname) and the version (`data-version`). A pageview's body in the browser's network tab looks like `{"u":"/products?page=2","site":"my-site","utm":{"source":"newsletter"},"v":"2.6.0"}`. If it has an `r`, `w` or `e`, strict mode is not on: check the attribute's spelling. With [`data-debug`](#debug-mode) the console says `strict` when it is.
+
+It is still a script that sends a request to Puls, and that request carries the visitor's IP address, browser and language, as every request to a server does. Puls counts the browser and language from it, the country from the language, and the visitor from a hash of the IP address and user agent that changes every day; the address itself is not stored. Whether that needs consent on your site is for you to judge, with your own advice where it matters.
+
+What you keep: pageviews and visitors, bounce rate, pages with their entries and exits, countries, languages and browsers, campaigns, events and goals (`puls.track()` still works, since your site decides what it sends), a single-page app's navigation, `puls.page()`, and bot tracking.
+
+What you give up:
+
+- **Sources.** You keep visits from Google Ads clicks that carry `gad_source` (auto-tagging adds it) and from links you tag yourself (`?utm_source=newsletter`, which most newsletter tools can add). Visits from search engines, AI assistants, sites that link to you and social media all count as Direct.
+- **Devices.** Every pageview's device is Unknown.
+- **Engaged time.** Time / visitor shows a dash.
+- **The per-browser opt-out.** `#puls-ignore` does nothing, and a browser opted out before the switch is counted again: [exclude your own visits by IP](#by-ip-address) instead.
+- **Automatic click events.** `data-outbound` and `data-auto-events` are off.
+
+A browser driven by a program still goes to Bots when it sends no `Accept-Language` ([Automated Browsers](#automated-browsers)), though without the `webdriver` check a few more can be counted as visitors.
+
+On a site that Puls already counts, add a [chart note](#chart-notes) on the day you switch: from that day Direct rises and devices are Unknown, Time / visitor counts only the days before it, and Compare shows the change as a fall in sources.
 
 ## Framework Examples
 
@@ -463,7 +492,7 @@ php puls exclude:list [my-site]
 php puls exclude:remove [my-site 81.2.3.4]
 ```
 
-Without arguments, `exclude:add` asks for the site (or all sites), the address and a label. To find your address, search for "what is my ip" from the network you want to exclude. Home connections and phones often change IP, and IPv6 at home usually changes within a fixed prefix (often a `/56` or `/64`), so exclude the prefix rather than a single address, or use the per-browser opt-out below.
+Without arguments, `exclude:add` asks for the site (or all sites), the address and a label. To find your address, search for "what is my ip" from the network you want to exclude. Home connections and phones often change IP, and IPv6 at home usually changes within a fixed prefix (often a `/56` or `/64`), so exclude the prefix rather than a single address, or use the per-browser opt-out below (not with `data-strict`).
 
 If Puls runs behind a reverse proxy, load balancer or Cloudflare, set `TRUSTED_PROXIES` so it sees the visitor's address, see [Behind a Reverse Proxy](#behind-a-reverse-proxy-docker-cloudflare-load-balancers).
 
@@ -471,7 +500,7 @@ If Puls runs behind a reverse proxy, load balancer or Cloudflare, set `TRUSTED_P
 
 Open any page on the tracked site with `#puls-ignore` at the end of the address, for example `https://example.com/#puls-ignore`. A message confirms it, and from then on that browser sends nothing to Puls for that site. Open a page with `#puls-track` to be counted again.
 
-It is stored in the browser's `localStorage` (no cookie), so it follows the device across networks but has to be done once per browser and site, and clearing the site's data resets it. With `data-debug`, skipped pageviews are logged to the console.
+It is stored in the browser's `localStorage` (no cookie), so it follows the device across networks but has to be done once per browser and site, and clearing the site's data resets it. With `data-debug`, skipped pageviews are logged to the console. With [`data-strict`](#strict-mode) the script never reads `localStorage`, so the opt-out does nothing there: exclude your IP instead.
 
 ## Bot Tracking Pixel (optional)
 
