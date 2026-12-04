@@ -247,6 +247,26 @@ test('collect finds the page of a Meta ad by the path its pageview was stored un
     $db->exec("DELETE FROM pageviews WHERE site = '{$site}'");
 });
 
+test('collect counts a pageview from data-strict, which sends only the page\'s address and the site', function () {
+    $db = getTestDb();
+    $site = 'strict-' . uniqid();
+    $r = http('POST', '/?collect', [
+        'header' => "Content-Type: application/json\r\nUser-Agent: Mozilla/5.0 (Macintosh) Chrome/120.0 Safari/537.36\r\nAccept-Language: de-DE,de;q=0.9",
+        'content' => json_encode(['u' => '/imprint?utm_source=newsletter', 'site' => $site, 'utm' => ['source' => 'newsletter'], 'v' => null]),
+    ]);
+    $row = $db->query("SELECT path, referrer, browser, device, utm_source, language, country, engaged_ms FROM pageviews WHERE site = '{$site}'")->fetchAll(PDO::FETCH_ASSOC);
+    $db->exec("DELETE FROM pageviews WHERE site = '{$site}'");
+
+    // What the request carries anyway still counts (browser, language, country); the referrer,
+    // the device and engaged time came from the browser, so they are left empty, and the
+    // pageview stays out of the engaged time median rather than count as none
+    expect($r['status'])->toBe(204)
+        ->and($row)->toBe([[
+            'path' => '/imprint', 'referrer' => null, 'browser' => 'Chrome', 'device' => 'Unknown',
+            'utm_source' => 'newsletter', 'language' => 'de', 'country' => 'DE', 'engaged_ms' => null,
+        ]]);
+});
+
 test('event drops a browser that sends no language', function () {
     $db = getTestDb();
     $send = fn (string $language) => http('POST', '/?event', [

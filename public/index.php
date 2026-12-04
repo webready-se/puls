@@ -659,13 +659,17 @@ function show_login(array $config, ?string $error = null): void
 // Engaged time counts while the page is visible and at most two minutes after the last input
 // (mouse, key, scroll, touch, or a playing video or audio, whose timeupdate a capturing listener
 // hears): a page left open with nobody there, or a computer asleep without hiding it, adds two
-// minutes at most, not the 30 that ENGAGED_MAX_MS allows
+// minutes at most, not the 30 that ENGAGED_MAX_MS allows.
+// data-strict reads nothing from the browser beyond the page's own address (path, query, UTM),
+// which the browser sent to the site to get the page: no referrer, width, webdriver, visibility,
+// input or localStorage, so no engaged time, no per-browser opt-out and no automatic click events
 function get_tracking_script(): string
 {
     return <<<'JS'
     (function(){
-      if(navigator.webdriver||document.visibilityState==='prerender')return;
       var sc=document.currentScript||document.querySelector('script[src*="?js"][data-site]')||{src:'/stats.php',dataset:{}};
+      var st=sc.dataset.strict!==undefined;
+      if(!st&&(navigator.webdriver||document.visibilityState==='prerender'))return;
       var base=sc.src.split('?')[0];
       var ep=base+'?collect';
       var evEp=base+'?event';
@@ -678,9 +682,10 @@ function get_tracking_script(): string
       var tk=/\/(?:(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{16,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?=\/|$)/g;
       function pth(x){x=x||sc.dataset.path||location.pathname;if(ct)x=x.replace(tk,'/:token');return ci?x.replace(/\/\d+(?=\/|$)/g,'/:id'):x}
       function log(){if(dbg&&window.console)console.log.apply(console,['[puls]'].concat([].slice.call(arguments)))}
-      function off(){try{return localStorage.getItem('puls_ignore')==='1'}catch(e){return false}}
+      if(st)log('strict: only the page\'s address is sent, nothing else is read');
+      function off(){if(st)return false;try{return localStorage.getItem('puls_ignore')==='1'}catch(e){return false}}
       function opt(){var h=location.hash;if(h!=='#puls-ignore'&&h!=='#puls-track')return;try{h==='#puls-ignore'?localStorage.setItem('puls_ignore','1'):localStorage.removeItem('puls_ignore')}catch(e){return}history.replaceState(null,'',location.pathname+location.search);alert(h==='#puls-ignore'?'Puls: visits from this browser are no longer counted on '+location.hostname+'.':'Puls: visits from this browser are counted again on '+location.hostname+'.')}
-      opt();addEventListener('hashchange',opt);
+      if(!st){opt();addEventListener('hashchange',opt)}
       function utm(){var p=new URLSearchParams(location.search),o={};['source','medium','campaign','term','content'].forEach(function(k){var v=p.get('utm_'+k);if(v)o[k]=v});if(!o.source&&p.get('gad_source')){o.source='google';o.medium='cpc';var c=p.get('gad_campaignid');if(c)o.campaign=c}return Object.keys(o).length?o:null}
       function url(p){var s=location.search,x;if(typeof p=='string'){try{p=new URL(p,location.href)}catch(e){return}if(p.origin!==location.origin)return;x=p.pathname;s=p.search}if(qk!==undefined&&s){var k=qk==='none'?[]:qk.split(',').map(function(x){return x.trim()}),p=new URLSearchParams(s),o=new URLSearchParams();p.forEach(function(v,n){if(k.indexOf(n)>=0)o.append(n,v)});s=o.toString();s=s?'?'+s:''}return pth(x)+s}
       var last,tt=0,ts=0,ss=0,la=0;
@@ -690,22 +695,26 @@ function get_tracking_script(): string
       function s(p){
         if(off()){log('ignored: this browser is excluded');return}
         var u=url(p);if(!u){log('ignored: not this site',p);return}if(u===last){log('skipped: same URL as the last pageview');return}
-        fl();tt=ss=0;ts=document.hidden?0:la=Date.now();last=u;
-        var d=JSON.stringify({u:u,r:document.referrer,w:innerWidth,site:site,utm:utm(),v:ver,e:0});
+        if(!st){fl();tt=ss=0;ts=document.hidden?0:la=Date.now()}last=u;
+        var d=JSON.stringify(st?{u:u,site:site,utm:utm(),v:ver}:{u:u,r:document.referrer,w:innerWidth,site:site,utm:utm(),v:ver,e:0});
         log('pageview',u);
         navigator.sendBeacon?navigator.sendBeacon(ep,d):0;
       }
       function q(){'requestIdleCallback' in window?requestIdleCallback(s):setTimeout(s,0)}
       q();
-      addEventListener('visibilitychange',function(){document.hidden?(fl(),ts=0):ts=la=Date.now()});
-      addEventListener('pagehide',fl);
-      ['mousemove','keydown','scroll','touchstart','timeupdate'].forEach(function(e){addEventListener(e,ac,{capture:!0,passive:!0})});
+      if(!st){
+        addEventListener('visibilitychange',function(){document.hidden?(fl(),ts=0):ts=la=Date.now()});
+        addEventListener('pagehide',fl);
+        ['mousemove','keydown','scroll','touchstart','timeupdate'].forEach(function(e){addEventListener(e,ac,{capture:!0,passive:!0})});
+      }
       if(history.pushState){var o=history.pushState;history.pushState=function(){o.apply(this,arguments);q()};addEventListener('popstate',q)}
       var prev=window.puls;
       window.puls={page:s,track:function(name,data){if(!name||off())return;var p={event_name:name,site:site,page_path:pth()};if(ver)p.app_version=ver;if(data&&typeof data==='object')p.event_data=data;log('event',name,data||'');navigator.sendBeacon?navigator.sendBeacon(evEp,JSON.stringify(p)):0}};
       if(prev&&prev.q&&prev.q.length){log('draining',prev.q.length,'queued call(s)');for(var i=0;i<prev.q.length;i++){var e=prev.q[i];e.page?s(e.page[0]):puls.track.apply(null,e)}}
-      if(sc.dataset.outbound!==undefined){document.addEventListener('click',function(e){var a=e.target.closest('a[href]');if(!a)return;try{var u=new URL(a.href,location.origin);if(u.hostname===location.hostname||u.protocol!=='http:'&&u.protocol!=='https:')return;puls.track('outbound_click',{url:u.href,text:(a.textContent||'').trim().substring(0,200)})}catch(ex){}},true)}
-      if(sc.dataset.autoEvents!==undefined){
+      var ob=sc.dataset.outbound!==undefined,ae=sc.dataset.autoEvents!==undefined;
+      if(st&&(ob||ae)){log('strict: data-outbound and data-auto-events are off');ob=ae=!1}
+      if(ob){document.addEventListener('click',function(e){var a=e.target.closest('a[href]');if(!a)return;try{var u=new URL(a.href,location.origin);if(u.hostname===location.hostname||u.protocol!=='http:'&&u.protocol!=='https:')return;puls.track('outbound_click',{url:u.href,text:(a.textContent||'').trim().substring(0,200)})}catch(ex){}},true)}
+      if(ae){
         document.addEventListener('click',function(e){
           var a=e.target.closest('a[href]');if(!a)return;
           var h=a.getAttribute('href')||'';
