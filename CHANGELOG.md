@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.33.0] - 2026-12-04
+
 ### Added
 
 - **`data-strict` on the script tag counts pageviews from the page's address alone, without reading the referrer, the window, the page's visibility or the browser's storage.** The standard script stores nothing in the visitor's browser unless you opt your own browser out, but it reads the referrer, the window's width, `navigator.webdriver`, whether the page is visible and in use, and the per-browser opt-out in `localStorage`, and the strictest readings of the EU's ePrivacy rules (the EU data protection authorities' joint guidelines, and Germany's for § 25 TDDDG) count any such read as access that needs consent. In strict mode the script sends the path, the query as `data-query` leaves it, UTM parameters, the site and the version, says so in the console with `data-debug`, and Puls adds the browser, language and country from the request as before. The site gives up referring sites, devices, engaged time, the `#puls-ignore` opt-out (exclude by IP instead; a browser opted out before is counted again), `data-outbound` and `data-auto-events`; `puls.track()` and a single-page app's navigation work as before. The README no longer says Puls works without a consent banner: it says what the script reads, and leaves the judgement to the site's owner. Reported by @flowdee (#219).
@@ -715,6 +717,7 @@ First public release.
 - GitHub Actions on PHP 8.3 / 8.4 / 8.5
 - Pre-push hook — tests run before every push
 
+[1.33.0]: https://github.com/webready-se/puls/releases/tag/v1.33.0
 [1.32.0]: https://github.com/webready-se/puls/releases/tag/v1.32.0
 [1.31.0]: https://github.com/webready-se/puls/releases/tag/v1.31.0
 [1.30.0]: https://github.com/webready-se/puls/releases/tag/v1.30.0
