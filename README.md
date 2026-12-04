@@ -7,7 +7,7 @@
 **One file. No cookies. Full picture.**
 
 Self-hosted web analytics in a single PHP file and SQLite.<br>
-Upload it to any PHP host and see your traffic in minutes, without a cookie banner.
+Upload it to any PHP host and see your traffic in minutes, with nothing stored in your visitors' browsers.
 
 **[Try the live demo](https://demo.puls.webready.se)** - no account, made-up data
 
@@ -43,7 +43,7 @@ That's it. Docker, Nginx, Laravel Forge and shared hosting without SSH are cover
 ## Why Puls
 
 - **One file, no infrastructure.** A PHP file, a dashboard page and SQLite. No Node, no Docker, no database server, no build step. It runs on ordinary PHP web hosting.
-- **Private by design.** No cookies and no stored IP addresses. A visitor is a hash of the address, the browser and the site with a random salt that changes every day. Once the salt is deleted the hash can never be computed again, not even by whoever runs the server. Puls is designed to work without a consent banner.
+- **Private by design.** No cookies and no stored IP addresses. A visitor is a hash of the address, the browser and the site with a random salt that changes every day. Once the salt is deleted the hash can never be computed again, not even by whoever runs the server. The script stores nothing in the browser and reads a few things it counts with, such as where the visitor came from and the window's width. [`data-strict`](docs/integrations.md#strict-mode) reads nothing but the page's address, for a site that wants nothing more read.
 - **Your data, on your server.** One SQLite file you can copy, back up or delete. MIT licensed, no limits, no account.
 - **Light on your pages.** The tracking script is under 2.5 KB gzipped and sends with `sendBeacon`, so it never holds up the page.
 
@@ -125,10 +125,11 @@ Most crawlers, GPTBot among them, run no scripts, so a tool that counts through 
 - **No cookies**, ever
 - **No IP addresses stored:** the visitor id is a hash of IP, user agent and site with a random salt that is deleted after the day
 - **No fingerprinting:** no canvas, font or WebGL tricks
-- **Collected:** page path, referrer domain, browser, device type, UTM parameters, language and country (from the `Accept-Language` header)
+- **Read in the browser:** where the visitor came from, the window's width, whether the page is visible and in use, whether a program drives the browser, and the [per-browser opt-out](docs/integrations.md#per-browser). Nothing is written there unless you opt your own browser out. [`data-strict`](docs/integrations.md#strict-mode) reads none of it, at the cost of referring sites, devices, engaged time and the per-browser opt-out
+- **Collected:** page path, referrer domain, browser, device type, UTM parameters, language and country (from the `Accept-Language` header); with `data-strict` no referrer domain or device type
 - **Kept:** pageviews until you delete them, custom events for 400 days (`EVENTS_RETENTION_DAYS`), bot visits for 90 days (`BOT_RETENTION_DAYS`, the count per day stays) and broken links for 30 days after the last hit
 
-You decide what your sites send. [Keeping personal data out of URLs](docs/integrations.md#keeping-personal-data-out-of-urls) shows how to drop search terms, ids and personal links before they reach Puls.
+Whether a site needs consent is for its owner to judge: Puls describes what it reads, not what a law allows. You decide what your sites send. [Keeping personal data out of URLs](docs/integrations.md#keeping-personal-data-out-of-urls) shows how to drop search terms, ids and personal links before they reach Puls.
 
 ## Documentation
 
