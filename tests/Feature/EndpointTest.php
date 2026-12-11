@@ -900,7 +900,8 @@ test('every answer to a share token asks not to be indexed', function () {
 });
 
 test('an install asks not to be indexed, and leaves the tracking script to the sites that load it', function () {
-    $urls = ['/', '/?login', '/?api&days=7', '/?health', '/?manifest', '/robots.txt'];
+    // Not a missing static file: PHP's built-in server may answer its 404 without index.php, and a 404 is never indexed
+    $urls = ['/', '/?login', '/?api&days=7', '/?health', '/?manifest'];
     $sent = array_map(fn ($url) => in_array('X-Robots-Tag: noindex', http('GET', $url)['headers'], true), array_combine($urls, $urls));
     expect($sent)->toBe(array_fill_keys($urls, true));
     // For a crawler that reads the page and not the headers
