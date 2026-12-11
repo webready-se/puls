@@ -89,7 +89,7 @@ A chat or a social site shows a preview of a pasted link, read from the page wit
 
 The person you send a link to sees the site's or the groups' names, in the preview first of all: name a group you share as you would to them (`Acme Shop`, not `Shops` or `clients-2026`).
 
-Every answer to a share token asks search engines not to index it (`X-Robots-Tag: noindex`), so a link that ends up on a public page does not put a site's statistics in a search engine.
+An install asks search engines not to index anything it serves except the tracking script (`X-Robots-Tag: noindex`, and a `robots` meta tag on the sign-in page and the dashboard), so neither a share link that ends up on a public page nor the sign-in page shows up in search results.
 
 ### Counting visits to a shared page
 

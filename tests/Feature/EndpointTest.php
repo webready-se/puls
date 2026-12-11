@@ -897,7 +897,21 @@ test('every answer to a share token asks not to be indexed', function () {
     foreach (['/?share=' . $token, '/?api&days=7&share=' . $token, '/?share=' . bin2hex(random_bytes(32)), '/?share=' . $expired] as $url) {
         expect(http('GET', $url)['headers'])->toContain('X-Robots-Tag: noindex');
     }
-    expect(http('GET', '/?login')['headers'])->not->toContain('X-Robots-Tag: noindex');
+});
+
+test('an install asks not to be indexed, and leaves the tracking script to the sites that load it', function () {
+    // Not a missing static file: PHP's built-in server may answer its 404 without index.php, and a 404 is never indexed
+    $urls = ['/', '/?login', '/?api&days=7', '/?health', '/?manifest'];
+    $sent = array_map(fn ($url) => in_array('X-Robots-Tag: noindex', http('GET', $url)['headers'], true), array_combine($urls, $urls));
+    expect($sent)->toBe(array_fill_keys($urls, true));
+    // For a crawler that reads the page and not the headers
+    expect(http('GET', '/?login')['body'])->toContain('<meta name="robots" content="noindex">');
+    $dashboard = http('GET', '/', ['header' => restrictedSession()], 8090)['body'];
+    expect($dashboard)->toContain('<meta name="robots" content="noindex">');
+    // A shared page gets the tag once, from the dashboard's own head
+    expect(substr_count(http('GET', '/?share=' . createTestShareToken('shop.example'))['body'], 'name="robots"'))->toBe(1);
+
+    expect(http('GET', '/?js')['headers'])->not->toContain('X-Robots-Tag: noindex');
 });
 
 test('the preview image address comes from APP_URL, and a bad one is ignored', function () {

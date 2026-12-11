@@ -34,6 +34,12 @@ const ENGAGED_MAX_MS = 1_800_000;
 // ROUTING
 // =====================================================================
 
+// Nothing an install answers is for a search engine: not its sign-in page or dashboard, and not a
+// share link that ends up on a public page. The tracking script is left alone, as it belongs to the
+// sites that load it. A Disallow in robots.txt would not do this: a crawler that may not fetch a
+// page never sees its noindex, and keeps an address it already has
+if (!isset($_GET['js'])) header('X-Robots-Tag: noindex');
+
 // Serve PWA icons and a shared link's preview image, reject other static file requests
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($uri !== '/' && str_contains($uri, '.')) {
@@ -142,8 +148,6 @@ if (isset($_GET['csrf'])) {
 
 $shareToken = $_GET['share'] ?? (isset($_GET['api']) ? bearer_token($_SERVER) : null);
 if ($shareToken !== null) {
-    // A link can end up on a public page, and nothing a token answers is for a search engine
-    header('X-Robots-Tag: noindex');
     $share = find_share_token($config, $shareToken);
     if (!$share) {
         // ?share=TOKEN?api&days=30 reads ?api as part of the token, and the address looks right
@@ -612,6 +616,7 @@ function show_login(array $config, ?string $error = null): void
     <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="robots" content="noindex">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="{$name}">
@@ -2938,7 +2943,6 @@ function share_preview_head(string $html, array $config, array $share, ?string $
     $description = 'Visitors, top pages and where they came from. View only: no sign-up, no login. Only people with this link can open it.';
     $tags = [
         '<meta name="description" content="' . $description . '">',
-        '<meta name="robots" content="noindex">',
         '<meta property="og:type" content="website">',
         '<meta property="og:title" content="' . $e("{$scope} – website statistics") . '">',
         '<meta property="og:description" content="' . $description . '">',
