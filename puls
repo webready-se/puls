@@ -2820,7 +2820,8 @@ function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null,
         if ($short = backupRoomShort($space, $needs)) {
             throw new RuntimeException('Not enough disk space to back up: the copy needs about ' . bytesText($needs)
                 . ' and ' . bytesText($short[0]) . ' is free, but a backup leaves ' . bytesText($short[1]) . ' free for everything else on the disk. '
-                . 'Nothing was written and older backups were kept. Free some space, or back up to a folder on another disk: php puls backup <dir>');
+                . 'Nothing was written and older backups were kept. Free at least ' . bytesText($needs + $short[1] - $short[0])
+                . ', or back up to a folder on another disk with php puls backup <dir> and point any job that copies backups off the server at that folder.');
         }
         $umask = umask(0077);
         try {
@@ -2898,10 +2899,12 @@ function compressBackup(string $from, string $to, Closure $space): bool
     try {
         if (!$in || !$out) return false;
         while (!feof($in)) {
-            if ($short = backupRoomShort($space, 0)) {
-                throw new RuntimeException('Not enough disk space to compress the backup: ' . bytesText($short[0])
-                    . ' is free, but a backup leaves ' . bytesText($short[1]) . ' free for everything else on the disk. '
-                    . 'The copy was removed and older backups were kept. Free some space, or back up to a folder on another disk: php puls backup <dir>');
+            // A megabyte ahead, the most the next one can add
+            if ($short = backupRoomShort($space, 1048576)) {
+                $copy = bytesText((int) filesize($from));
+                throw new RuntimeException('Not enough disk space to compress the backup: it stopped with ' . bytesText($short[0])
+                    . ' free, as a backup leaves ' . bytesText($short[1]) . " for everything else on the disk, and the compressed file can grow to {$copy}, the size of the copy. "
+                    . "The copy was removed and older backups were kept. Free up to {$copy} more, or back up to a folder on another disk with php puls backup <dir> and point any job that copies backups off the server at that folder.");
             }
             $data = fread($in, 1048576);
             if ($data === false || fwrite($out, $data) !== strlen($data)) return false;
@@ -2919,8 +2922,9 @@ function compressBackup(string $from, string $to, Closure $space): bool
 function bytesText(int $bytes): string
 {
     if ($bytes < 1024) return "{$bytes} bytes";
-    if ($bytes < 1048576) return round($bytes / 1024) . ' KB';
-    if ($bytes < 1073741824) return round($bytes / 1048576, 1) . ' MB';
+    // Rounded first, so a size just under a unit reads as one of it (1 GB, not 1024 MB)
+    if (($kb = round($bytes / 1024)) < 1024) return "{$kb} KB";
+    if (($mb = round($bytes / 1048576, 1)) < 1024) return "{$mb} MB";
     return round($bytes / 1073741824, 1) . ' GB';
 }
 

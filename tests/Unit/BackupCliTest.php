@@ -171,7 +171,8 @@ it('stops before a copy that would leave less than 1 GB free, and keeps the olde
     expect($result['output'])->toStartWith('Not enough disk space to back up: the copy needs about ')
         ->and($result['output'])->toContain('and 900 MB is free, but a backup leaves 1 GB free for everything else on the disk.')
         ->and($result['output'])->toContain('Nothing was written and older backups were kept.')
-        ->and($result['output'])->toContain('php puls backup <dir>')
+        // 1 GB to keep, less the 900 MB free, plus the copy of a few KB
+        ->and($result['output'])->toMatch('/Free at least 124(\.\d)? MB, or back up to a folder on another disk with php puls backup <dir> and point any job that copies backups off the server at that folder\.$/')
         ->and($result['files'])->toBe(['puls-2026-10-01-030000.sqlite.gz']);
 });
 
@@ -194,9 +195,26 @@ it('stops compressing when the disk would fill, and removes the copy', function 
     // Room for the copy, and then something else on the disk takes the space
     $result = backupWithSpace($this->tmpDir, $this->dir, [50e9, 700 * 1048576], 100e9);
 
-    expect($result['output'])->toBe('Not enough disk space to compress the backup: 700 MB is free, but a backup leaves 1 GB free for everything else on the disk. '
-            . 'The copy was removed and older backups were kept. Free some space, or back up to a folder on another disk: php puls backup <dir>')
+    expect($result['output'])->toStartWith('Not enough disk space to compress the backup: it stopped with 700 MB free, as a backup leaves 1 GB for everything else on the disk, '
+            . 'and the compressed file can grow to ')
+        ->and($result['output'])->toMatch('/grow to (\d+) KB, the size of the copy\. The copy was removed and older backups were kept\. Free up to \1 KB more, or back up to a folder on another disk /')
         ->and($result['files'])->toBe(['puls-2026-10-01-030000.sqlite.gz']);
+});
+
+it('stops compressing a megabyte before the reserve, so the disk never goes under it', function () {
+    // 1 GB and half a megabyte free on a 100 GB disk: the next megabyte could take it under 1 GB
+    $result = backupWithSpace($this->tmpDir, $this->dir, [50e9, 1073741824 + 524288], 100e9);
+
+    expect($result['output'])->toStartWith('Not enough disk space to compress the backup: it stopped with 1 GB free,');
+});
+
+it('writes sizes the way people read them, in the next unit once one rounds up to it', function () {
+    $wrapper = $this->tmpDir . '/sizes.php';
+    file_put_contents($wrapper, "<?php\n\$argv = ['puls', 'help'];\n\$argc = 2;\nob_start();\nrequire " . var_export(realpath(__DIR__ . '/../../puls'), true) . ";\nob_end_clean();\n"
+        . "echo implode(' | ', array_map('bytesText', [512, 1048575, 5 * 1048576, 1073741823, 2576980378]));\n");
+    exec('php ' . escapeshellarg($wrapper) . ' 2>&1', $output);
+
+    expect(implode("\n", $output))->toBe('512 bytes | 1 MB | 5 MB | 1 GB | 2.4 GB');
 });
 
 it('backs up where the disk does not say how much space it has', function () {
