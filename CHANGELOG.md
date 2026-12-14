@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.33.1] - 2026-12-14
+
 ### Fixed
 
 - **Removing old bot visits no longer holds up tracking on an install with millions of them.** Each batch of 5000 that the clean-up after midnight removes read every visit still to be removed, so after a lower `BOT_RETENTION_DAYS` a batch could take seconds while tracking waited for it. Each batch now reads only its own visits.
@@ -725,6 +727,7 @@ First public release.
 - GitHub Actions on PHP 8.3 / 8.4 / 8.5
 - Pre-push hook — tests run before every push
 
+[1.33.1]: https://github.com/webready-se/puls/releases/tag/v1.33.1
 [1.33.0]: https://github.com/webready-se/puls/releases/tag/v1.33.0
 [1.32.0]: https://github.com/webready-se/puls/releases/tag/v1.32.0
 [1.31.0]: https://github.com/webready-se/puls/releases/tag/v1.31.0
