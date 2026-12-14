@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Removing old bot visits no longer holds up tracking on an install with millions of them.** Each batch of 5000 that the clean-up after midnight removes read every visit still to be removed, so after a lower `BOT_RETENTION_DAYS` a batch could take seconds while tracking waited for it. Each batch now reads only its own visits.
+
 - **An install's sign-in page and dashboard no longer show up in search results.** Only a share link's answers asked search engines not to index them, so a search engine that found an install's address could index its sign-in page. Every answer except the tracking script now carries `X-Robots-Tag: noindex`, and the sign-in page and the dashboard also carry a `robots` meta tag. The tracking script is left alone, as it belongs to the sites that load it. An address already indexed drops out the next time the search engine reads it.
 
 ## [1.33.0] - 2026-12-04

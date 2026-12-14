@@ -111,6 +111,37 @@ test('retention finds the first visit to keep in time order, without sorting the
     expect(implode(' / ', array_column($plan->fetchAll(PDO::FETCH_ASSOC), 'detail')))->toBe('SCAN bot_visits');
 });
 
+test('retention removes a long backlog about as fast as one delete, since each batch reads only its own visits', function () {
+    // Each batch named two upper bounds, and SQLite bounded the search by the first and tested the
+    // second on every visit below it, so every batch read the whole backlog: after a lowered
+    // BOT_RETENTION_DAYS, 6 to 10 s a batch on a 1 vCPU server with 5 million visits to remove,
+    // with tracking waiting for each. Timed against one DELETE of the same visits on a twin
+    // database, so the machine's speed cancels out; reading the backlog in every batch grows with
+    // its square, and took 3.3 times the single DELETE at this size, against 1.1 for one bound
+    $seed = function (): PDO {
+        $db = botDaysDb();
+        $db->prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300000)
+            INSERT INTO bot_visits (site, path, bot_name, bot_category, user_agent, created_at)
+            SELECT 'site' || (i % 5) || '.example', '/', 'Googlebot', 'Search engine', '', ? FROM n")
+            ->execute([date('Y-m-d H:i:s', strtotime('-40 days'))]);
+        addBotVisit($db, 'site0.example', 'Googlebot', 'Search engine', date('Y-m-d H:i:s', strtotime('-1 day')));
+        return $db;
+    };
+
+    $twin = $seed();
+    $start = microtime(true);
+    $twin->exec('DELETE FROM bot_visits WHERE id <= 300000');
+    $oneDelete = microtime(true) - $start;
+
+    $db = $seed();
+    $start = microtime(true);
+    cleanup_bot_visits($db, 30);
+    $batches = microtime(true) - $start;
+
+    expect((int) $db->query('SELECT COUNT(*) FROM bot_visits')->fetchColumn())->toBe(1)
+        ->and($batches)->toBeLessThan($oneDelete * 2.5);
+});
+
 test('retention removes everything when every visit is old', function () {
     $db = botDaysDb();
     addBotVisit($db, 'a.example', 'Googlebot', 'Search engine', date('Y-m-d H:i:s', strtotime('-40 days')));
