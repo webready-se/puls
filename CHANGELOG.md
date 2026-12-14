@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A backup stops before it would fill the disk.** It writes a copy as large as the database before compressing it, and nothing looked at the space first, so on a nearly full disk it took the last of it while it ran, and every site and database on the server failed to write until it was done. Before the copy, and while compressing it, the backup now stops where it would leave less than 1 GB free (a twentieth of a disk smaller than 20 GB). It says how much it needed, removes what it wrote, keeps the older backups and exits with 1 ([backups](docs/install.md#backups)). Its sizes from 1 GB up now read in GB.
+
 - **An install's sign-in page and dashboard no longer show up in search results.** Only a share link's answers asked search engines not to index them, so a search engine that found an install's address could index its sign-in page. Every answer except the tracking script now carries `X-Robots-Tag: noindex`, and the sign-in page and the dashboard also carry a `robots` meta tag. The tracking script is left alone, as it belongs to the sites that load it. An address already indexed drops out the next time the search engine reads it.
 
 ## [1.33.0] - 2026-12-04

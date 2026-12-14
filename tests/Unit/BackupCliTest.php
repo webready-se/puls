@@ -21,6 +21,28 @@ afterEach(function () {
     exec('rm -rf ' . escapeshellarg($this->tmpDir));
 });
 
+/**
+ * backupDatabase() in a process of its own, with the disk's space made up: each read of the free
+ * space takes the next figure in $free, and the last one stays
+ */
+function backupWithSpace(string $tmpDir, string $dir, array $free, float|false $total): array
+{
+    $wrapper = $tmpDir . '/space.php';
+    file_put_contents($wrapper, "<?php\n"
+        . "\$_ENV['DB_PATH'] = " . var_export($tmpDir . '/test.sqlite', true) . ";\n"
+        . "\$_ENV['USERS_FILE'] = " . var_export($tmpDir . '/users.json', true) . ";\n"
+        . "\$argv = ['puls', 'help'];\n\$argc = 2;\n"
+        . "ob_start();\nrequire " . var_export(realpath(__DIR__ . '/../../puls'), true) . ";\nob_end_clean();\n"
+        . "\$free = " . var_export($free, true) . ";\n"
+        . "\$space = function () use (&\$free) { return [count(\$free) > 1 ? array_shift(\$free) : \$free[0], " . var_export($total, true) . "]; };\n"
+        . "\$db = new PDO('sqlite:' . \$_ENV['DB_PATH']);\n"
+        . "\$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);\n"
+        . "try { \$path = backupDatabase(\$db, " . var_export($dir, true) . ", 7, null, \$space)['path']; echo 'Backed up to ', \$path; }\n"
+        . "catch (RuntimeException \$e) { echo \$e->getMessage(); }\n");
+    exec('php ' . escapeshellarg($wrapper) . ' 2>&1', $output);
+    return ['output' => implode("\n", $output), 'files' => array_values(array_diff(scandir($dir) ?: [], ['.', '..', '.lock']))];
+}
+
 /** A compressed backup unpacked next to it, to open */
 function unpackBackup(string $path): PDO
 {
@@ -137,6 +159,51 @@ it('removes what a backup that was stopped left behind, once it is a day old', f
     expect(file_exists("{$this->dir}/.puls-2026-10-01-030000.sqlite"))->toBeFalse()
         ->and(file_exists("{$this->dir}/.puls-2026-10-01-030000.sqlite.gz"))->toBeFalse()
         ->and(file_exists("{$this->dir}/.puls-2026-10-02-030000.sqlite"))->toBeTrue();
+});
+
+it('stops before a copy that would leave less than 1 GB free, and keeps the older backups', function () {
+    mkdir($this->dir, 0700, true);
+    touch("{$this->dir}/puls-2026-10-01-030000.sqlite.gz");
+
+    // 900 MB free on a 100 GB disk: the copy fits, but would take the disk under 1 GB free
+    $result = backupWithSpace($this->tmpDir, $this->dir, [900 * 1048576], 100e9);
+
+    expect($result['output'])->toStartWith('Not enough disk space to back up: the copy needs about ')
+        ->and($result['output'])->toContain('and 900 MB is free, but a backup leaves 1 GB free for everything else on the disk.')
+        ->and($result['output'])->toContain('Nothing was written and older backups were kept.')
+        ->and($result['output'])->toContain('php puls backup <dir>')
+        ->and($result['files'])->toBe(['puls-2026-10-01-030000.sqlite.gz']);
+});
+
+it('leaves a twentieth of a disk smaller than 20 GB free', function () {
+    // 600 MB free on a 10 GB disk: a twentieth is 500 MB, so the copy fits
+    $fits = backupWithSpace($this->tmpDir, $this->dir, [600 * 1048576], 10 * 1073741824);
+    // 400 MB free on the same disk does not (another folder, since both run in the same second)
+    $short = backupWithSpace($this->tmpDir, $this->tmpDir . '/other', [400 * 1048576], 10 * 1073741824);
+
+    expect($fits['output'])->toStartWith('Backed up to ')
+        ->and($fits['files'])->toHaveCount(1)
+        ->and($short['output'])->toContain('but a backup leaves 512 MB free for everything else on the disk.')
+        ->and($short['files'])->toBe([]);
+});
+
+it('stops compressing when the disk would fill, and removes the copy', function () {
+    mkdir($this->dir, 0700, true);
+    touch("{$this->dir}/puls-2026-10-01-030000.sqlite.gz");
+
+    // Room for the copy, and then something else on the disk takes the space
+    $result = backupWithSpace($this->tmpDir, $this->dir, [50e9, 700 * 1048576], 100e9);
+
+    expect($result['output'])->toBe('Not enough disk space to compress the backup: 700 MB is free, but a backup leaves 1 GB free for everything else on the disk. '
+            . 'The copy was removed and older backups were kept. Free some space, or back up to a folder on another disk: php puls backup <dir>')
+        ->and($result['files'])->toBe(['puls-2026-10-01-030000.sqlite.gz']);
+});
+
+it('backs up where the disk does not say how much space it has', function () {
+    $result = backupWithSpace($this->tmpDir, $this->dir, [false], false);
+
+    expect($result['output'])->toStartWith('Backed up to ')
+        ->and($result['files'])->toHaveCount(1);
 });
 
 it('says so when it cannot write the backup', function () {
