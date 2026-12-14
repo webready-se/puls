@@ -4025,12 +4025,18 @@ function cleanup_bot_visits(PDO $db, int $days): void
     if (file_exists($marker) && file_get_contents($marker) === date('Y-m-d')) return;
 
     // Rowids follow time, so what goes is a range at the start of the table. Deleted in batches:
-    // on a busy install that is a whole day's visits, and tracking waits for each write
+    // on a busy install that is a whole day's visits, and tracking waits for each write. One upper
+    // bound, the lower of the two: given two, SQLite bounds the search by the first and tests the
+    // second on every row below it, so each batch of 5000 read every visit to be removed. On a
+    // 1 vCPU server with 5 million visits to remove, after BOT_RETENTION_DAYS was lowered, a batch
+    // took 6 to 10 s that way and 0.03 to 0.1 s this way. The id is cast, since PDO binds it as
+    // text and min() ranks text above every number: uncast, the bound was always the batch's, and
+    // the clean-up removed every visit
     $stmt = $db->prepare(bot_visits_keep_from_sql());
     $stmt->execute([date('Y-m-d H:i:s', strtotime("-{$days} days"))]);
     $keepFrom = $stmt->fetchColumn() ?: PHP_INT_MAX;
     $stmt->closeCursor();
-    $delete = $db->prepare('DELETE FROM bot_visits WHERE id < ? AND id < (SELECT MIN(id) FROM bot_visits) + 5000');
+    $delete = $db->prepare('DELETE FROM bot_visits WHERE id < min(CAST(? AS INTEGER), (SELECT MIN(id) FROM bot_visits) + 5000)');
     do {
         $delete->execute([$keepFrom]);
     } while ($delete->rowCount() > 0);
