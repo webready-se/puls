@@ -2779,12 +2779,19 @@ function backup(array $config, array $argv): void
  * that copies puls-* off the server never takes half a backup. What a backup that was stopped left
  * behind is removed after a day. Two runs at once take turns on .lock in $dir.
  *
+ * It never fills the disk: the copy is as large as the database without its free pages, and on a
+ * server that is often where it would take the last of the space, with every site and database on
+ * the disk failing to write while it runs. So it stops before the copy, and while compressing,
+ * where it would leave less free than backupRoomShort() keeps. $space reads the disk's free and
+ * total bytes, made up in tests.
+ *
  * @return array{path: string, bytes: int, unpacked: ?int, removed: int}
  */
-function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null): array
+function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null, ?Closure $space = null): array
 {
     $compress ??= extension_loaded('zlib');
     $dir = rtrim($dir, '/') ?: '/';
+    $space ??= fn () => [@disk_free_space($dir), @disk_total_space($dir)];
     if ((!is_dir($dir) && !@mkdir($dir, 0700, true)) || !is_dir($dir) || !is_writable($dir)) {
         throw new RuntimeException("Cannot write backups to {$dir}.");
     }
@@ -2808,6 +2815,14 @@ function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null)
         $copy = "{$dir}/.{$name}";
         $packed = "{$copy}.gz";
         $unpacked = null;
+        $pages = fn (string $pragma) => (int) $db->query("PRAGMA {$pragma}")->fetchColumn();
+        $needs = $pages('page_size') * ($pages('page_count') - $pages('freelist_count'));
+        if ($short = backupRoomShort($space, $needs)) {
+            throw new RuntimeException('Not enough disk space to back up: the copy needs about ' . bytesText($needs)
+                . ' and ' . bytesText($short[0]) . ' is free, but a backup leaves ' . bytesText($short[1]) . ' free for everything else on the disk. '
+                . 'Nothing was written and older backups were kept. Free at least ' . bytesText($needs + $short[1] - $short[0])
+                . ', or back up to a folder on another disk with php puls backup <dir> and point any job that copies backups off the server at that folder.');
+        }
         $umask = umask(0077);
         try {
             $db->prepare('VACUUM INTO ?')->execute([$copy]);
@@ -2823,7 +2838,7 @@ function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null)
             }
             if ($compress) {
                 // hash_file() is false for a file that is not there, and false equals false
-                $read = copy($copy, "compress.zlib://{$packed}") ? hash_file('xxh128', "compress.zlib://{$packed}") : false;
+                $read = compressBackup($copy, $packed, $space) ? hash_file('xxh128', "compress.zlib://{$packed}") : false;
                 if ($read === false || $read !== hash_file('xxh128', $copy)) {
                     throw new RuntimeException('The copy could not be compressed, so it was removed and older backups kept.');
                 }
@@ -2854,12 +2869,63 @@ function backupDatabase(PDO $db, string $dir, int $keep, ?bool $compress = null)
     }
 }
 
-/** A file's size in the words people use: 512 bytes, 48 KB, 12.5 MB */
+/**
+ * What is short when $bytes more are written next to the backups, as [free, kept free], or null
+ * when there is room. A backup leaves 1 GB free, or a twentieth of a disk smaller than 20 GB, for
+ * everything else on the disk: the live database goes on writing while it runs, and on a server so
+ * do the other sites and their databases. A disk that does not say its space does not stop it.
+ *
+ * @return ?array{int, int}
+ */
+function backupRoomShort(Closure $space, int $bytes): ?array
+{
+    [$free, $total] = $space();
+    if ((!is_int($free) && !is_float($free)) || (!is_int($total) && !is_float($total)) || $total <= 0) return null;
+    $keep = (int) min(1073741824, $total / 20);
+    return $free - $bytes < $keep ? [(int) $free, $keep] : null;
+}
+
+/**
+ * Compresses $from to $to with gzip a megabyte at a time, and looks at the disk before each, since
+ * how small the file gets is the one size not known beforehand: data that does not compress grows
+ * the file a megabyte at a time, so a check every 64 MB could pass a small disk's reserve between
+ * two looks. Reading the free space costs a system call. False when a read or a write fails; an
+ * exception when the disk would fill.
+ */
+function compressBackup(string $from, string $to, Closure $space): bool
+{
+    $in = fopen($from, 'rb');
+    $out = $in ? fopen("compress.zlib://{$to}", 'wb') : false;
+    try {
+        if (!$in || !$out) return false;
+        while (!feof($in)) {
+            // A megabyte ahead, the most the next one can add
+            if ($short = backupRoomShort($space, 1048576)) {
+                $copy = bytesText((int) filesize($from));
+                throw new RuntimeException('Not enough disk space to compress the backup: it stopped with ' . bytesText($short[0])
+                    . ' free, as a backup leaves ' . bytesText($short[1]) . " for everything else on the disk, and the compressed file can grow to {$copy}, the size of the copy. "
+                    . "The copy was removed and older backups were kept. Free up to {$copy} more, or back up to a folder on another disk with php puls backup <dir> and point any job that copies backups off the server at that folder.");
+            }
+            $data = fread($in, 1048576);
+            if ($data === false || fwrite($out, $data) !== strlen($data)) return false;
+        }
+        $closed = fclose($out);
+        $out = false;
+        return $closed;
+    } finally {
+        if ($in) fclose($in);
+        if ($out) fclose($out);
+    }
+}
+
+/** A file's size in the words people use: 512 bytes, 48 KB, 12.5 MB, 2.4 GB */
 function bytesText(int $bytes): string
 {
     if ($bytes < 1024) return "{$bytes} bytes";
-    if ($bytes < 1048576) return round($bytes / 1024) . ' KB';
-    return round($bytes / 1048576, 1) . ' MB';
+    // Rounded first, so a size just under a unit reads as one of it (1 GB, not 1024 MB)
+    if (($kb = round($bytes / 1024)) < 1024) return "{$kb} KB";
+    if (($mb = round($bytes / 1048576, 1)) < 1024) return "{$mb} MB";
+    return round($bytes / 1073741824, 1) . ' GB';
 }
 
 // =====================================================================

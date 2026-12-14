@@ -199,6 +199,8 @@ Puls: nightly backup
 
 In Docker, `docker compose exec puls php puls backup` writes them to the `puls-data` volume.
 
+While it runs, a backup needs room for a copy as large as the database and, while compressing, the compressed file beside it (about a quarter of the copy for visits), on the same disk unless you give it a folder elsewhere with `php puls backup <dir>`. If you do, point the job that copies backups off the server at that folder too. A backup never takes the last of the space, which the server's other sites and databases need to keep writing: before the copy, and while compressing it, it looks at the disk and stops where it would leave less than 1 GB free (a twentieth of a disk smaller than 20 GB). It then says how much to free, removes what it wrote, keeps the older backups and exits with 1, so a job that goes on with `&&` stops there. An existing job needs no change. To see how close a disk is, compare `df -h` with the size of the database (`ls -lh data/puls.sqlite`). On an install where crawlers make most of the visits, bot visits are most of the database: a shorter `BOT_RETENTION_DAYS` keeps it small, and the counts per day and bot stay ([settings](configuration.md)).
+
 ### Off the server
 
 The copies are on the same server as the database, so they help against a broken database or a bad update, not against losing the server. To have them then too, copy them somewhere else after each backup with [rclone](https://rclone.org/). It speaks to Dropbox, Google Drive, S3, DigitalOcean Spaces, Backblaze B2 and many more, so storage you already pay for will often do. rclone is one file, which can live in `~/bin` without root.
